@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   Только для демо-сборки (buildType demo): снимки экрана на вымышленных данных.
-  Убраны доступ к SMS и контактам, сеть, обновления, сведения от «Телефона», роль SMS-приложения по умолчанию и «Компьютер»,
+  Убраны доступ к SMS, MMS и контактам, сеть, обновления, сведения от «Телефона», роль SMS-приложения по умолчанию и «Компьютер»,
   так что настоящие данные телефона демо-сборке недоступны, даже если какой-то путь кода их попросит.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
@@ -26,6 +26,9 @@
         tools:replace="android:label">
         <receiver android:name="app.phoneapps.sms.receive.SmsDeliverReceiver" tools:node="remove" />
         <receiver android:name="app.phoneapps.sms.receive.MmsWapPushReceiver" tools:node="remove" />
+        <receiver android:name="app.phoneapps.sms.receive.MmsDownloadedReceiver" tools:node="remove" />
+        <service android:name="app.phoneapps.sms.receive.MmsRetryJob" tools:node="remove" />
+        <provider android:name="androidx.core.content.FileProvider" tools:node="remove" />
         <service android:name="app.phoneapps.sms.receive.HeadlessSmsSendService" tools:node="remove" />
         <provider android:name="app.phoneapps.sms.pc.PcEventsProvider" tools:node="remove" />
         <service android:name="app.phoneapps.sms.pc.PcRemoteService" tools:node="remove" />

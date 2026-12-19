@@ -41,9 +41,9 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.withContext
 
 /**
- * Источник истины для SMS — системный провайдер Telephony. Репозиторий держит в памяти
- * готовый снимок (диалоги, спам, сообщения по диалогам) и пересобирает его при изменениях:
- * ContentObserver на Telephony.Sms и MmsSms (callbackFlow), смена настроек классификации, свои записи.
+ * Источник истины для SMS и MMS — системный провайдер Telephony. Репозиторий держит в памяти
+ * готовый снимок (диалоги, спам, сообщения по диалогам; SMS и MMS вместе, по дате) и пересобирает его при изменениях:
+ * ContentObserver на Telephony.Sms, Mms и MmsSms (callbackFlow), смена настроек классификации, свои записи.
  */
 @OptIn(FlowPreview::class)
 class SmsRepository(
@@ -64,7 +64,7 @@ class SmsRepository(
      */
     val state: StateFlow<Snapshot> = merge(
         // Демо-сборка: системные SMS не трогаем совсем, даже наблюдателем.
-        if (BuildConfig.DEMO) emptyFlow() else ctx.contentResolver.contentChanges(Sms.CONTENT_URI, Telephony.MmsSms.CONTENT_URI),
+        if (BuildConfig.DEMO) emptyFlow() else ctx.contentResolver.contentChanges(Sms.CONTENT_URI, Telephony.Mms.CONTENT_URI, Telephony.MmsSms.CONTENT_URI),
         trigger,
         // Настройки, влияющие на классификацию, пересчитывают список.
         settings.flow.map { Triple(it.filterEnabled, it.bankBadges, it.riskWarnings) }.distinctUntilChanged().drop(1).map { },
@@ -79,6 +79,15 @@ class SmsRepository(
     fun thread(threadId: Long): Flow<List<Item>> = state.map { it.threads[threadId].orEmpty() }.distinctUntilChanged()
 
     fun requestRefresh() { trigger.tryEmit(Unit) }
+
+    /** Адреса MMS по _id: провайдер отдаёт их по одному сообщению, а они не меняются. */
+    private val mmsAddrs = java.util.concurrent.ConcurrentHashMap<Long, MmsReader.Addrs>()
+
+    /** Название группового чата: «Группа: имя, имя и ещё N». */
+    fun groupTitle(members: List<String>, prefs: Map<String, SenderPref> = store.senderPrefs()): String {
+        val names = members.take(3).joinToString { identify(it, prefs).display }
+        return "Группа: " + names + if (members.size > 3) " и ещё " + (members.size - 3) else ""
+    }
 
     private fun canRead() = ctx.checkSelfPermission(Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED
 
@@ -149,6 +158,12 @@ class SmsRepository(
                 ))
             }
         }
+        // MMS из той же базы (демо-сборка их не читает). Не прочитались — отметки MMS не трогаем.
+        if (!BuildConfig.DEMO) {
+            val mms = runCatching { MmsReader.all(ctx, mmsAddrs) }.getOrNull()
+            if (mms == null) scanned = false else mms.forEach(::add)
+            all.sortByDescending { it.msg.date }
+        }
         // Отметки сообщений, которых больше нет, убираем: их id может занять новое сообщение.
         if (scanned) {
             val ids = all.mapTo(HashSet()) { it.msg.id }
@@ -162,7 +177,8 @@ class SmsRepository(
             val visible = list.firstOrNull { !it.verdict.hidden } ?: continue
             val unread = list.count { it.msg.incoming && !it.msg.read && !it.verdict.hidden }
             val addr = list.firstOrNull { it.msg.address.isNotBlank() }?.msg?.address ?: ""
-            conversations += Conversation(tid, addr, visible, unread, senders[addr] ?: identify(addr, prefs))
+            val members = list.firstNotNullOfOrNull { it.msg.mms?.members }
+            conversations += Conversation(tid, addr, visible, unread, senders[addr] ?: identify(addr, prefs), members?.let { groupTitle(it, prefs) })
         }
         val spam = all.filter { it.verdict.hidden }
         val threads = byThread.mapValues { (_, v) -> v.asReversed().toList() }
@@ -170,15 +186,26 @@ class SmsRepository(
     }
 
     suspend fun markRead(threadId: Long) = withContext(Dispatchers.IO) {
-        if (BuildConfig.DEMO) Demo.markRead(threadId) else runCatching {
-            ctx.contentResolver.update(Sms.CONTENT_URI, ContentValues().apply { put(Sms.READ, 1); put(Sms.SEEN, 1) },
-                "${Sms.THREAD_ID}=? AND ${Sms.READ}=0", arrayOf(threadId.toString()))
+        if (BuildConfig.DEMO) Demo.markRead(threadId) else {
+            runCatching {
+                ctx.contentResolver.update(Sms.CONTENT_URI, ContentValues().apply { put(Sms.READ, 1); put(Sms.SEEN, 1) },
+                    "${Sms.THREAD_ID}=? AND ${Sms.READ}=0", arrayOf(threadId.toString()))
+            }
+            runCatching {
+                ctx.contentResolver.update(Telephony.Mms.CONTENT_URI, ContentValues().apply { put(Telephony.Mms.READ, 1); put(Telephony.Mms.SEEN, 1) },
+                    "${Telephony.Mms.THREAD_ID}=? AND ${Telephony.Mms.READ}=0", arrayOf(threadId.toString()))
+            }
         }
         requestRefresh()
     }
 
     suspend fun deleteMessage(id: Long) = withContext(Dispatchers.IO) {
         if (BuildConfig.DEMO) Demo.deleteMessage(id)
+        else if (id < 0) runCatching {
+            // MMS (ключ — минус _id): строка, её адреса и части (файлы удаляет сам провайдер).
+            ctx.contentResolver.delete(ContentUris.withAppendedId(Telephony.Mms.CONTENT_URI, -id), null, null)
+            app.phoneapps.sms.receive.MmsDownloader.forget(ctx, -id)
+        }
         else runCatching { ctx.contentResolver.delete(ContentUris.withAppendedId(Sms.CONTENT_URI, id), null, null) }
         store.setOverride(id, null)
         requestRefresh()
@@ -193,12 +220,23 @@ class SmsRepository(
             ctx.contentResolver.delete(Sms.CONTENT_URI, "${Sms.THREAD_ID}=?", arrayOf(threadId.toString()))
             store.dropOverrides(ids)
         }
+        // MMS диалога — отдельно: отметки у них с минусом.
+        if (!BuildConfig.DEMO) runCatching {
+            val mms = ctx.contentResolver.query(Telephony.Mms.CONTENT_URI, arrayOf(Telephony.Mms._ID), "${Telephony.Mms.THREAD_ID}=?", arrayOf(threadId.toString()), null)
+                ?.use { c -> buildList { while (c.moveToNext()) add(c.getLong(0)) } }.orEmpty()
+            ctx.contentResolver.delete(Telephony.Mms.CONTENT_URI, "${Telephony.Mms.THREAD_ID}=?", arrayOf(threadId.toString()))
+            store.dropOverrides(mms.map { -it })
+            mms.forEach { app.phoneapps.sms.receive.MmsDownloader.forget(ctx, it) }
+        }
         requestRefresh()
     }
 
     suspend fun setHidden(id: Long, hidden: Boolean) = withContext(Dispatchers.IO) {
         // Отпечаток сообщения рядом с отметкой: если id потом достанется другому сообщению, отметка к нему не перейдёт.
-        val fp = if (BuildConfig.DEMO) null else runCatching {
+        val fp = if (BuildConfig.DEMO) null else if (id < 0) {
+            // MMS: отпечаток по тому же адресу, дате и тексту, что видит снимок.
+            state.value.threads.values.firstNotNullOfOrNull { l -> l.firstOrNull { it.msg.id == id } }?.msg?.let { LocalStore.fingerprint(it.address, it.date, it.body) }
+        } else runCatching {
             ctx.contentResolver.query(ContentUris.withAppendedId(Sms.CONTENT_URI, id), arrayOf(Sms.ADDRESS, Sms.DATE, Sms.BODY), null, null, null)
                 ?.use { c -> if (c.moveToFirst()) LocalStore.fingerprint(c.getString(0) ?: "", c.getLong(1), c.getString(2) ?: "") else null }
         }.getOrNull()
@@ -258,7 +296,7 @@ class SmsRepository(
     }
 
     @Suppress("DEPRECATION")
-    private fun smsManager(subId: Int): SmsManager {
+    fun smsManager(subId: Int): SmsManager {
         // SIM не указана (команда с ПК, ответ из уведомления): берём SIM для SMS по умолчанию явно.
         val sub = if (subId >= 0) subId else SubscriptionManager.getDefaultSmsSubscriptionId()
         val valid = SubscriptionManager.isValidSubscriptionId(sub)

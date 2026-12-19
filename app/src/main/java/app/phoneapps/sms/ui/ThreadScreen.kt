@@ -117,6 +117,11 @@ fun ThreadScreen(threadId: Long, addressArg: String, initialText: String, autoRe
     // SIM вынули или выключили — её subId больше не действует: тогда SIM по умолчанию (-1).
     // Действует ли SIM, проверяем в момент отправки: её могли вынуть, пока экран открыт.
     val lastSub = items.lastOrNull { it.msg.subId >= 0 }?.msg?.subId ?: -1
+    // Групповой MMS-чат: участники из последнего группового MMS. Ответить в него нельзя (MMS приложение не отправляет).
+    val members = items.lastOrNull { it.msg.mms?.members != null }?.msg?.mms?.members
+    val groupTitle by produceState(initialValue = null as String?, members) {
+        value = members?.let { m -> withContext(Dispatchers.IO) { Graph.repo.groupTitle(m) } }
+    }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { Graph.openThread = tid }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { if (Graph.openThread == tid) Graph.openThread = -1 }
@@ -164,11 +169,12 @@ fun ThreadScreen(threadId: Long, addressArg: String, initialText: String, autoRe
                         Spacer(Modifier.width(12.dp))
                         Column {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(sender?.display ?: address, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-                                sender?.let { if (s.bankBadges) SenderMark(it) }
+                                Text(groupTitle ?: sender?.display ?: address, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                                if (members == null) sender?.let { if (s.bankBadges) SenderMark(it) }
                             }
                             // Всегда полный технический адрес: название и метка не заменяют номер.
                             val sub = when {
+                                members != null -> members.joinToString(", ") { Senders.technical(it) }
                                 sender == null -> Senders.technical(address)
                                 sender.lookalikeOf != null -> "Возможная подделка · " + Senders.technical(address)
                                 sender.bank != null -> "Банк · " + Senders.technical(address)
@@ -182,7 +188,7 @@ fun ThreadScreen(threadId: Long, addressArg: String, initialText: String, autoRe
                     }
                 },
                 actions = {
-                    if (sender?.canReply == true) IconButton(onClick = { call(address) }) { Icon(Icons.Outlined.Call, "Позвонить") }
+                    if (sender?.canReply == true && members == null) IconButton(onClick = { call(address) }) { Icon(Icons.Outlined.Call, "Позвонить") }
                     IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "Меню") }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         val trusted = sender?.userTrusted == true
@@ -225,7 +231,9 @@ fun ThreadScreen(threadId: Long, addressArg: String, initialText: String, autoRe
                         style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
                 }
                 Composer(
-                    text = text, onText = { text = it }, enabled = sender?.canReply != false,
+                    text = text, onText = { text = it }, enabled = sender?.canReply != false && members == null,
+                    disabledText = if (members != null) "Ответить в групповой чат нельзя: приложение пока не отправляет MMS"
+                        else "На буквенное имя отправителя ответить нельзя",
                     onSend = {
                         val t = text.trim()
                         if (t.isNotEmpty()) {
@@ -259,7 +267,7 @@ fun ThreadScreen(threadId: Long, addressArg: String, initialText: String, autoRe
                         modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
                     )
                     is ChatRow.Hidden -> HiddenRow(r.item, onShow = { revealed = revealed + r.item.msg.id })
-                    is ChatRow.Msg -> Bubble(r.item, s, onCall = ::call)
+                    is ChatRow.Msg -> Bubble(r.item, s, onCall = ::call, showSender = r.item.msg.incoming && r.item.msg.mms?.group == true)
                 }
             }
             item(key = "sender") { sender?.let { SenderCard(it, s.bankBadges) } }
@@ -292,7 +300,7 @@ private fun HiddenRow(item: Item, onShow: () -> Unit) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Bubble(item: Item, s: AppSettings, onCall: (String) -> Unit) {
+private fun Bubble(item: Item, s: AppSettings, onCall: (String) -> Unit, showSender: Boolean = false) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val cs = MaterialTheme.colorScheme
@@ -312,6 +320,15 @@ private fun Bubble(item: Item, s: AppSettings, onCall: (String) -> Unit) {
         Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp),
         horizontalAlignment = if (out) Alignment.End else Alignment.Start,
     ) {
+        // В групповом MMS-чате — кто написал (название и технический адрес, как в заголовке чата).
+        if (showSender) {
+            val tech = Senders.technical(item.sender.address)
+            Text(
+                item.sender.display + if (tech != item.sender.display) " · $tech" else "",
+                style = MaterialTheme.typography.labelMedium, color = if (item.sender.lookalikeOf != null) cs.error else cs.primary,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 6.dp, bottom = 2.dp),
+            )
+        }
         if (!out && s.riskWarnings && item.verdict.risks.isNotEmpty()) {
             RiskCard(item.verdict.risks, Modifier.widthIn(max = 340.dp).padding(bottom = 6.dp))
         }
@@ -320,10 +337,16 @@ private fun Bubble(item: Item, s: AppSettings, onCall: (String) -> Unit) {
                 color = bg, contentColor = fg, shape = shape,
                 modifier = Modifier.widthIn(max = 320.dp).combinedClickable(onClick = {}, onLongClick = { menu = true }),
             ) {
-                Text(m.body, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
+                Column {
+                    // MMS: вложения или «не загружено» с кнопкой; текст MMS — ниже, как у SMS.
+                    m.mms?.let { MmsAttachments(it, onLong = { menu = true }) }
+                    if (m.mms == null || m.body.isNotBlank()) {
+                        Text(m.body, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
+                    }
+                }
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                DropdownMenuItem(text = { Text("Копировать текст") }, leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) }, onClick = {
+                if (m.body.isNotBlank()) DropdownMenuItem(text = { Text("Копировать текст") }, leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) }, onClick = {
                     menu = false; copy(ctx, m.body, sensitive = item.verdict.code != null)
                 })
                 if (m.incoming) {
@@ -368,7 +391,7 @@ private fun copy(ctx: android.content.Context, text: String, sensitive: Boolean)
 }
 
 @Composable
-private fun Composer(text: String, onText: (String) -> Unit, enabled: Boolean, onSend: () -> Unit) {
+private fun Composer(text: String, onText: (String) -> Unit, enabled: Boolean, disabledText: String, onSend: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     Surface(color = cs.surface, modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -377,7 +400,7 @@ private fun Composer(text: String, onText: (String) -> Unit, enabled: Boolean, o
         ) {
             if (!enabled) {
                 Text(
-                    "На буквенное имя отправителя ответить нельзя",
+                    disabledText,
                     style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant,
                     modifier = Modifier.fillMaxWidth().padding(12.dp),
                 )

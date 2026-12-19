@@ -75,7 +75,7 @@ fun ConversationsScreen(onOpen: (Long, String) -> Unit, onNew: () -> Unit, onSpa
         val q = query.trim().lowercase()
         if (q.isEmpty()) snap.conversations
         else snap.conversations.filter { c ->
-            c.sender.display.lowercase().contains(q) || c.address.lowercase().contains(q) ||
+            c.sender.display.lowercase().contains(q) || c.address.lowercase().contains(q) || c.title?.lowercase()?.contains(q) == true ||
                 snap.threads[c.threadId].orEmpty().any { !it.verdict.hidden && it.msg.body.lowercase().contains(q) }
         }
     }
@@ -154,6 +154,7 @@ private fun ConversationRow(c: Conversation, s: AppSettings, onClick: () -> Unit
     val prefix = when {
         m.failed -> "Не отправлено: "
         !m.incoming -> "Вы: "
+        c.title != null -> c.last.sender.display + ": "
         else -> ""
     }
     ListItem(
@@ -162,13 +163,13 @@ private fun ConversationRow(c: Conversation, s: AppSettings, onClick: () -> Unit
         headlineContent = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    c.sender.display, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    c.title ?: c.sender.display, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     fontWeight = if (unread) FontWeight.Bold else FontWeight.Normal,
                     modifier = Modifier.weight(1f, fill = false),
                 )
-                if (s.bankBadges) SenderMark(c.sender)
+                if (s.bankBadges && c.title == null) SenderMark(c.sender)
                 val tech = Senders.technical(c.sender.address)
-                val extra = listOfNotNull(tech.takeIf { it != c.sender.display }, c.sender.number?.note).joinToString(" · ")
+                val extra = if (c.title != null) "" else listOfNotNull(tech.takeIf { it != c.sender.display }, c.sender.number?.note).joinToString(" · ")
                 if (extra.isNotEmpty()) Text(
                     "  $extra", maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant,
@@ -177,7 +178,7 @@ private fun ConversationRow(c: Conversation, s: AppSettings, onClick: () -> Unit
         },
         supportingContent = {
             Text(
-                prefix + m.body.replace('\n', ' '),
+                prefix + m.preview.replace('\n', ' '),
                 maxLines = if (s.compactList) 1 else 2, overflow = TextOverflow.Ellipsis,
                 color = when { m.failed -> cs.error; unread -> cs.onSurface; else -> cs.onSurfaceVariant },
                 fontWeight = if (unread) FontWeight.Medium else FontWeight.Normal,

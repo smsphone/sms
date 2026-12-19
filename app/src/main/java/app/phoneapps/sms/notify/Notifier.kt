@@ -16,6 +16,9 @@ import app.phoneapps.sms.Graph
 import app.phoneapps.sms.MainActivity
 import app.phoneapps.sms.R
 import app.phoneapps.sms.data.AppSettings
+import app.phoneapps.sms.data.MmsReader
+import app.phoneapps.sms.smart.Senders
+import app.phoneapps.sms.ui.MmsMedia
 import app.phoneapps.sms.receive.NotificationActionReceiver
 import app.phoneapps.sms.smart.MsgClass
 import app.phoneapps.sms.smart.SenderInfo
@@ -46,8 +49,8 @@ object Notifier {
                 description = "Только если включено в настройках приложения"
                 setSound(null, null); enableVibration(false)
             },
-            NotificationChannel(CH_MMS, "MMS", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                description = "MMS пока не поддерживаются"
+            NotificationChannel(CH_MMS, "Ошибки загрузки MMS", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = "Если MMS не удалось загрузить. Сами загруженные MMS приходят в канале «Сообщения»"
             },
             NotificationChannel(CH_PC_ASK, "Подтверждение действий с ПК", NotificationManager.IMPORTANCE_HIGH).apply {
                 description = "Опасные SMS, звонки и удаление с ПК — только после подтверждения"
@@ -63,7 +66,10 @@ object Notifier {
 
     fun cancel(ctx: Context, threadId: Long) {
         NotificationManagerCompat.from(ctx).cancel(threadId.toInt())
+        if (threadId >= 0) NotificationManagerCompat.from(ctx).cancel(mmsProblemId(threadId))
     }
+
+    private fun mmsProblemId(threadId: Long) = if (threadId >= 0) SPAM_OFFSET + 1 + (threadId % 100_000).toInt() else SPAM_OFFSET - 1
 
     private fun openIntent(ctx: Context, threadId: Long, address: String) = PendingIntent.getActivity(
         ctx, threadId.toInt(),
@@ -84,12 +90,17 @@ object Notifier {
             (if (mutable) PendingIntent.FLAG_MUTABLE else PendingIntent.FLAG_IMMUTABLE) or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
-    /** Уведомление диалога: все непрочитанные несрытые сообщения в стиле переписки. */
+    /**
+     * Уведомление диалога: все непрочитанные несрытые сообщения (SMS и загруженные MMS) в стиле переписки.
+     * У MMS вместо пустого текста — «Фото», «Видео»…, у последнего MMS с картинкой — её миниатюра.
+     * На экране блокировки, как и у SMS, без содержимого (если в настройках не разрешено иное).
+     */
     fun notifyThread(ctx: Context, threadId: Long, sender: SenderInfo, s: AppSettings) {
         if (!allowed(ctx)) return
         val repo = Graph.repo
         val overrides = Graph.store.overrides()
-        data class Row(val id: Long, val body: String, val date: Long, val sub: Int, val v: Verdict)
+        data class Row(val id: Long, val address: String, val body: String, val date: Long, val sub: Int, val v: Verdict,
+                       val image: Long = -1, val group: Boolean = false)
         val rows = ArrayList<Row>()
         ctx.contentResolver.query(
             Sms.Inbox.CONTENT_URI, arrayOf(Sms._ID, Sms.BODY, Sms.DATE, Sms.SUBSCRIPTION_ID),
@@ -97,8 +108,18 @@ object Notifier {
         )?.use { c ->
             while (c.moveToNext() && rows.size < 8) {
                 val id = c.getLong(0); val body = c.getString(1) ?: ""
-                rows += Row(id, body, c.getLong(2), if (c.isNull(3)) -1 else c.getInt(3), repo.verdict(id, body, sender, s, overrides))
+                rows += Row(id, sender.address, body, c.getLong(2), if (c.isNull(3)) -1 else c.getInt(3), repo.verdict(id, body, sender, s, overrides))
             }
+        }
+        if (!app.phoneapps.sms.BuildConfig.DEMO) runCatching {
+            val people = HashMap<String, SenderInfo>()
+            for (m in MmsReader.unread(ctx, threadId, 8)) {
+                val who = if (Senders.prefKey(m.address) == Senders.prefKey(sender.address)) sender else people.getOrPut(m.address) { repo.identify(m.address) }
+                rows += Row(m.id, m.address, m.preview, m.date, m.subId, repo.verdict(m.id, m.body, who, s, overrides),
+                    m.mms?.parts?.firstOrNull { it.isImage }?.id ?: -1, m.mms?.group == true)
+            }
+            rows.sortByDescending { it.date }
+            while (rows.size > 8) rows.removeAt(rows.size - 1)
         }
         if (rows.isEmpty()) return
         val allHidden = rows.all { it.v.hidden }
@@ -116,7 +137,14 @@ object Notifier {
         }
         val who = Person.Builder().setName(title).setKey(sender.address).setImportant(sender.contactName != null).build()
         val style = NotificationCompat.MessagingStyle(me)
-        for (r in shown) style.addMessage(r.body, r.date, who)
+        // В групповом MMS-чате у каждого сообщения свой отправитель.
+        val others = HashMap<String, Person>()
+        for (r in shown) {
+            val p = if (Senders.prefKey(r.address) == Senders.prefKey(sender.address)) who
+                else others.getOrPut(r.address) { Person.Builder().setName(repo.identify(r.address).display).setKey(r.address).build() }
+            style.addMessage(r.body, r.date, p)
+        }
+        if (shown.any { it.group }) style.setGroupConversation(true).setConversationTitle("Групповой чат")
 
         val channel = if (allHidden) CH_SPAM else SenderSounds.channelFor(ctx, sender.address) ?: CH_MSG
         val b = NotificationCompat.Builder(ctx, channel)
@@ -147,7 +175,8 @@ object Notifier {
             }))
         }
 
-        if (sender.canReply && !allHidden) {
+        // Ответ из уведомления — SMS одному отправителю, поэтому в групповом MMS-чате его нет.
+        if (sender.canReply && !allHidden && !latest.group) {
             val input = RemoteInput.Builder(NotificationActionReceiver.KEY_TEXT).setLabel("Ответ").build()
             b.addAction(
                 NotificationCompat.Action.Builder(0, "Ответить",
@@ -167,30 +196,38 @@ object Notifier {
                 .setShowsUserInterface(false).build(),
         )
         if (allHidden) b.setSilent(true)
+        // Миниатюра последней картинки MMS (уменьшенная копия в памяти, без доступа системы к самому файлу).
+        if (latest.image >= 0) MmsMedia.bitmap(ctx, latest.image, 256)?.let { b.setLargeIcon(it) }
         runCatching { NotificationManagerCompat.from(ctx).notify(threadId.toInt(), b.build()) }
     }
 
     /**
-     * threadId < 0 или sender == null — отправитель неизвестен: касание открывает список диалогов.
-     * sender проверен так же, как у SMS (контакт, реестр банков, похожее на банк имя).
+     * MMS пришло, но загрузить или разобрать его не удалось. threadId < 0 или sender == null — отправитель неизвестен:
+     * касание открывает список диалогов. sender проверен так же, как у SMS (контакт, реестр банков, похожее на банк имя).
+     * На экране блокировки — без отправителя, как у SMS.
      */
-    fun notifyMms(ctx: Context, threadId: Long = -1, sender: SenderInfo? = null, bankBadges: Boolean = true) {
+    fun notifyMmsProblem(ctx: Context, threadId: Long, sender: SenderInfo?, s: AppSettings, problem: String) {
         if (!allowed(ctx)) return
         val address = sender?.address.orEmpty()
         val open = if (threadId >= 0 && sender != null) openIntent(ctx, threadId, address) else PendingIntent.getActivity(
             ctx, 0, Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val base = "Эта версия ещё не загружает MMS. Попросите отправителя написать SMS или временно включите другое приложение сообщений."
-        val text = sender?.lookalikeOf?.let { "Похоже на подделку «$it»: имя отправителя можно подделать. $base" } ?: base
+        val text = sender?.lookalikeOf?.let { "Похоже на подделку «$it»: имя отправителя можно подделать. $problem" } ?: problem
         val b = NotificationCompat.Builder(ctx, CH_MMS)
             .setSmallIcon(R.drawable.ic_stat_msg)
             .setContentIntent(open)
-            .setContentTitle(mmsTitle(sender, bankBadges))
+            .setContentTitle(mmsTitle(sender, s.bankBadges))
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setAutoCancel(true)
-        runCatching { NotificationManagerCompat.from(ctx).notify(SPAM_OFFSET - 1, b.build()) }
+            .setVisibility(if (s.lockScreenPreview) NotificationCompat.VISIBILITY_PUBLIC else NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(
+                NotificationCompat.Builder(ctx, CH_MMS).setSmallIcon(R.drawable.ic_stat_msg)
+                    .setContentTitle("MMS не загружено").build(),
+            )
+        // У каждого диалога своё уведомление об ошибке (не путается с уведомлением переписки того же диалога).
+        runCatching { NotificationManagerCompat.from(ctx).notify(mmsProblemId(threadId), b.build()) }
     }
 
     /** Заголовок как у SMS: название и полный технический адрес, «⚠» у похожего на банк имени. */
