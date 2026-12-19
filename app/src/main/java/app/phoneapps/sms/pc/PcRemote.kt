@@ -261,8 +261,7 @@ class PcRemoteService : Service() {
             }
         } catch (e: CancellationException) { throw e
         } catch (e: Exception) {
-            // Не SMS-приложение по умолчанию — система не даст писать в переписку.
-            res.put("ok", false).put("error", if (e is SecurityException) "«Сообщения» не выбраны приложением SMS по умолчанию" else e.message ?: e.javaClass.simpleName)
+            res.put("ok", false).put("error", RemoteConfirm.errorText(this, e))
         }
         if (type == "send" || type == "call") remember(id, res)
         synchronized(results) { results.put(res) }

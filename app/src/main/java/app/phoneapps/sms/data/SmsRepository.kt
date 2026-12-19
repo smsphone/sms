@@ -12,6 +12,7 @@ import android.os.Build
 import android.provider.Telephony
 import android.provider.Telephony.Sms
 import android.telephony.SmsManager
+import android.telephony.SubscriptionManager
 import app.phoneapps.sms.BuildConfig
 import app.phoneapps.sms.demo.Demo
 import app.phoneapps.sms.receive.SmsStatusReceiver
@@ -223,7 +224,7 @@ class SmsRepository(
         val uri = ctx.contentResolver.insert(Sms.Outbox.CONTENT_URI, values) ?: error("Не удалось сохранить сообщение")
         try {
             val sm = smsManager(subId)
-            val parts = sm.divideMessage(text)
+            val parts = try { sm.divideMessage(text) } catch (e: SecurityException) { SmsSplit.parts(text) }
             val intents = ArrayList<PendingIntent>(parts.size)
             parts.indices.forEach { i ->
                 val it = Intent(ctx, SmsStatusReceiver::class.java)
@@ -251,11 +252,15 @@ class SmsRepository(
     }
 
     @Suppress("DEPRECATION")
-    private fun smsManager(subId: Int): SmsManager =
-        if (Build.VERSION.SDK_INT >= 31) {
+    private fun smsManager(subId: Int): SmsManager {
+        // SIM не указана (команда с ПК, ответ из уведомления): берём SIM для SMS по умолчанию явно.
+        val sub = if (subId >= 0) subId else SubscriptionManager.getDefaultSmsSubscriptionId()
+        val valid = SubscriptionManager.isValidSubscriptionId(sub)
+        return if (Build.VERSION.SDK_INT >= 31) {
             val base = ctx.getSystemService(SmsManager::class.java)
-            if (subId >= 0) base.createForSubscriptionId(subId) else base
+            if (valid) base.createForSubscriptionId(sub) else base
         } else {
-            if (subId >= 0) SmsManager.getSmsManagerForSubscriptionId(subId) else SmsManager.getDefault()
+            if (valid) SmsManager.getSmsManagerForSubscriptionId(sub) else SmsManager.getDefault()
         }
+    }
 }

@@ -8,6 +8,7 @@ import android.net.Uri
 import android.telephony.TelephonyManager
 import android.util.Log
 import app.phoneapps.sms.Graph
+import app.phoneapps.sms.Roles
 import app.phoneapps.sms.notify.Notifier
 import app.phoneapps.sms.smart.Senders
 import kotlinx.coroutines.CancellationException
@@ -120,7 +121,7 @@ object RemoteConfirm {
                 RemoteGuard.checkSend(address, text)?.let { Notifier.notifyRemoteInfo(ctx, "Не отправлено с ПК", it); return }
                 runCatching { Graph.repo.send(address, text, a.optInt("sim", -1)) }
                     .onSuccess { sent(ctx, address, text) }
-                    .onFailure { e -> Notifier.notifyRemoteInfo(ctx, "Не отправлено с ПК: " + who(address), errorText(e)) }
+                    .onFailure { e -> Notifier.notifyRemoteInfo(ctx, "Не отправлено с ПК: " + who(address), errorText(ctx, e)) }
             }
             "call" -> {
                 if (!PcLink.state.value.prefs.remoteCalls) { Notifier.notifyRemoteInfo(ctx, "Звонки с ПК выключены", "Ничего не сделано."); return }
@@ -143,8 +144,12 @@ object RemoteConfirm {
         return if (name != null && name != tech) "$name ($tech)" else tech
     }
 
-    fun errorText(e: Throwable): String =
-        if (e is SecurityException) "«Сообщения» не выбраны приложением SMS по умолчанию" else e.message ?: e.javaClass.simpleName
+    /** Текст ошибки для ПК и уведомления. SecurityException бывает не только у «не основного» приложения — тогда показываем саму ошибку. */
+    fun errorText(ctx: Context, e: Throwable): String {
+        Log.w("PcRemote", "command failed", e)
+        return if (e is SecurityException && !Roles.isDefaultSms(ctx)) "«Сообщения» не выбраны приложением SMS по умолчанию"
+        else e.javaClass.simpleName + (e.message?.let { ": $it" } ?: "")
+    }
 }
 
 /** Кнопки «Отправить» / «Позвонить» / «Отклонить» в запросе подтверждения. Не экспортирован: только свои PendingIntent. */
