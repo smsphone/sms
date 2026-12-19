@@ -93,15 +93,15 @@ object Updater {
     fun setAuto(v: Boolean) { prefs.edit().putBoolean("auto", v).apply(); _state.value = _state.value.copy(auto = v); schedule() }
     fun setWifiOnly(v: Boolean) { prefs.edit().putBoolean("wifi_only", v).apply(); _state.value = _state.value.copy(wifiOnly = v); schedule() }
 
-    /** Проверка раз в 12 часов (только Wi‑Fi, если так выбрано). */
+    /** Проверка раз в 12 часов (только Wi‑Fi, если так выбрано). Ошибка планировщика не должна ронять приложение. */
     private fun schedule() {
         val js = app.getSystemService(JobScheduler::class.java) ?: return
         if (!configured || !prefs.getBoolean("auto", true)) { js.cancel(JOB_ID); return }
-        js.schedule(JobInfo.Builder(JOB_ID, ComponentName(app, UpdateJob::class.java))
+        runCatching { js.schedule(JobInfo.Builder(JOB_ID, ComponentName(app, UpdateJob::class.java))
             .setPeriodic(12 * 3600_000L)
             .setRequiredNetworkType(if (prefs.getBoolean("wifi_only", true)) JobInfo.NETWORK_TYPE_UNMETERED else JobInfo.NETWORK_TYPE_ANY)
             .setPersisted(false)
-            .build())
+            .build()) }
     }
 
     fun canInstall(): Boolean = app.packageManager.canRequestPackageInstalls()

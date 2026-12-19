@@ -430,11 +430,11 @@ object PcLink {
     private fun schedule() {
         val js = app.getSystemService(JobScheduler::class.java) ?: return
         if (js.getPendingJob(JOB_ID) != null) return
-        js.schedule(JobInfo.Builder(JOB_ID, ComponentName(app, PcSendJob::class.java))
+        runCatching { js.schedule(JobInfo.Builder(JOB_ID, ComponentName(app, PcSendJob::class.java))
             .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
             .setMinimumLatency(30_000)
             .setBackoffCriteria(60_000, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
-            .build())
+            .build()) }
     }
 }
 

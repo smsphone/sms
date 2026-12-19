@@ -11,6 +11,8 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Сеть: только «Компьютер» (pc/, свой сервер в домашней сети или VPN) и свои обновления с GitHub (update/). -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Задачи JobScheduler с условием «есть сеть» (обновления, повтор отправки) без него роняют приложение. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Самообновление (PackageInstaller). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Управление с ПК: служба держит связь с pc-bridge (тип connectedDevice требует CHANGE_NETWORK_STATE) и включается после перезагрузки. -->
