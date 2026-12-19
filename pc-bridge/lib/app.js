@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   AAD, b64u, unb64u, newKeyPair, isUncompressedPoint, sharedSecret, deriveKeys, seal, open,
-  sha256, sha256hex, randomToken, safeEqual, safeEqualBuf, randomCode6,
+  sha256, sha256hex, randomToken, safeEqual, safeEqualBuf, randomCode6, headerKey, headerMac,
 } from './crypto.js';
 import { Store, normalizeEvent, SESSION_TTL } from './store.js';
 import { Mirror, SYNC_BATCH_MAX, SEARCH_MAX } from './mirror.js';
@@ -13,7 +13,7 @@ import { logoServer } from './logos.js';
 import { CommandQueue, validateCommand, commandView, phoneView } from './commands.js';
 import { SetupCode } from './setup.js';
 import {
-  baseHeaders, sendJson, sendError, readJson, HttpError, clientIp, isHttps, isDirectLocal, fromLoopback,
+  baseHeaders, sendJson, sendError, readJson, HttpError, clientIp, isHttps, isDirectLocal, fromLoopback, literalHost,
   RateLimiter, parseCookies, loadStatic, httpsRequiredPage, BODY_LIMIT, SMALL_BODY,
 } from './http.js';
 
@@ -34,8 +34,9 @@ const SYNC_BODY_LIMIT = 8 * 1024 * 1024; // пачка до 500 SMS целико
 const TICK_MS = 5000;
 const COOKIE = 'pb_session';
 const PREFIX = '/api/v1/';
-/** Заголовок телефона с его id: по нему сервер заранее знает, что можно принять большое тело. */
+/** Заголовки телефона: его id и подпись запроса (HMAC от ключа телефона) — до чтения тела больше 8 КБ. */
 const DEVICE_HEADER = 'x-phonepc-device';
+const AUTH_HEADER = 'x-phonepc-auth';
 
 const DEFAULT_PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
@@ -66,11 +67,12 @@ function cleanName(v, fallback = 'Телефон') {
 /**
  * browserHttp: 'deny' (по умолчанию) — страница и вход браузера только по HTTPS или с этой же машины;
  * 'allow' — и по обычному HTTP. API телефона работает по HTTP всегда: он шифруется сам.
- * loopback — проверка «соединение с этой машины» (подменяется в тестах); log — куда писать код настройки.
+ * trustProxy: 'off' (по умолчанию) — заголовкам X-Forwarded-* не верим; 'loopback' — верим, если соединение с этой машины
+ * (tailscale serve, Caddy). loopback — проверка «соединение с этой машины» (подменяется в тестах); log — куда писать код настройки.
  */
 export function createApp({
   dataDir, publicDir = DEFAULT_PUBLIC, allowedHosts = [], clock = Date.now,
-  browserHttp = 'deny', loopback = fromLoopback, log = console.log, httpsUrl = null,
+  browserHttp = 'deny', trustProxy = 'off', loopback = fromLoopback, log = console.log, httpsUrl = null,
 } = {}) {
   const store = new Store(dataDir);
   store.load();
@@ -113,11 +115,15 @@ export function createApp({
 
   for (const d of store.devices) { mirrorOf(d.id); queueOf(d.id); }
 
+  const bigInFlight = new Set(); // телефоны, чьё большое тело сейчас читается
+
   const deviceById = (id) => (typeof id === 'string' ? store.devices.find((d) => d.id === id) : null);
 
   // ---------- сессии и cookie ----------
 
-  const ip = (req) => clientIp(req, loopback);
+  /** Запрос пришёл от доверенного прокси на этой машине: только тогда верим X-Forwarded-*. */
+  const proxied = (req) => trustProxy === 'loopback' && loopback(req);
+  const ip = (req) => clientIp(req, proxied);
 
   function sessionHash(req) {
     const token = parseCookies(req.headers.cookie)[COOKIE];
@@ -130,13 +136,14 @@ export function createApp({
 
   /** Cookie сессии; Secure — всегда, когда запрос пришёл по HTTPS. */
   function cookie(req, value, maxAge) {
-    const secure = isHttps(req, loopback) ? '; Secure' : '';
+    const secure = isHttps(req, proxied) ? '; Secure' : '';
     return `${COOKIE}=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${secure}`;
   }
 
-  function newSessionCookie(req) {
+  /** by — id телефона, который подтвердил вход: от него зависят права сессии (см. sessionManages). */
+  function newSessionCookie(req, by) {
     const token = randomToken(32);
-    store.addSession(sha256hex(token), { ua: uaSummary(req.headers['user-agent']), ip: ip(req) });
+    store.addSession(sha256hex(token), { ua: uaSummary(req.headers['user-agent']), ip: ip(req), by });
     return cookie(req, token, SESSION_TTL / 1000);
   }
 
@@ -145,7 +152,7 @@ export function createApp({
    * Можно по HTTPS (свой TLS или прокси на этой машине с X-Forwarded-Proto: https) и напрямую с этой же машины.
    */
   function browserTransportOk(req) {
-    return browserHttp === 'allow' || isHttps(req, loopback) || isDirectLocal(req, loopback);
+    return browserHttp === 'allow' || isHttps(req, proxied) || isDirectLocal(req, loopback);
   }
 
   function requireBrowserTransport(req) {
@@ -174,10 +181,30 @@ export function createApp({
     return hash;
   }
 
-  /** Тело запроса телефона: большое — только если в заголовке id известного телефона, иначе не больше SMALL_BODY. */
-  function phoneBodyLimit(req, big) {
-    const id = req.headers[DEVICE_HEADER];
-    return typeof id === 'string' && store.findDevice(id) ? big : SMALL_BODY;
+  /**
+   * Тело запроса телефона. Без X-Phonepc-Auth — не больше SMALL_BODY. С ним сервер ещё до чтения тела проверяет
+   * подпись HMAC-SHA256(headerKey(K), "METHOD|path|ts|Content-Length") и время (±10 минут): неверная подпись — 401,
+   * тело не читается. Тело больше SMALL_BODY — только одно за раз на телефон (второе — 429 busy).
+   */
+  async function readPhoneBody(req, route, big) {
+    const auth = req.headers[AUTH_HEADER];
+    if (auth === undefined) return readJson(req, SMALL_BODY);
+    const dev = store.findDevice(String(req.headers[DEVICE_HEADER] || ''));
+    const m = /^(\d{1,16})\.([A-Za-z0-9_-]{43})$/.exec(String(auth));
+    const length = Number(req.headers['content-length']);
+    if (!dev || !m || !Number.isSafeInteger(length) || length < 0) throw new HttpError(401, 'auth');
+    if (Math.abs(Date.now() - Number(m[1])) > CLOCK_SKEW) throw new HttpError(401, 'auth');
+    const mac = headerMac(headerKey(unb64u(dev.key)), req.method, route, m[1], length);
+    if (!safeEqualBuf(mac, unb64u(m[2]))) throw new HttpError(401, 'auth');
+    if (length <= SMALL_BODY) return readJson(req, SMALL_BODY);
+    if (length > big) throw new HttpError(413, 'too_large');
+    if (bigInFlight.has(dev.id)) throw new HttpError(429, 'busy');
+    bigInFlight.add(dev.id);
+    try {
+      return await readJson(req, big);
+    } finally {
+      bigInFlight.delete(dev.id);
+    }
   }
 
   // ---------- SSE ----------
@@ -195,6 +222,11 @@ export function createApp({
 
   /** Владелец — первый подключённый из оставшихся телефонов: только он (и браузер с сессией) разрешает и удаляет телефоны. */
   const isOwner = (d) => !!d && store.devices[0] === d;
+  /**
+   * Сессия браузера управляет телефонами (разрешить, отклонить, отключить), только если её вход подтвердил
+   * телефон-владелец. Сессия от другого телефона получает его права, а не больше: иначе обход S5.
+   */
+  const sessionManages = (hash) => isOwner(deviceById(store.session(hash)?.by));
   const deviceView = (d) => ({ id: d.id, name: d.name, pairedAt: d.pairedAt, lastSeen: d.lastSeen || null, color: d.color, owner: isOwner(d) });
   const pendingView = (x) => ({ pairId: x.pairId, name: x.name, sas: x.sas, at: x.at, phoneConfirmed: !!x.phoneConfirmed });
 
@@ -238,7 +270,7 @@ export function createApp({
     if (first) {
       setup.ensure();
       const r = setup.check(body.setup);
-      if (r !== 'ok') return sendError(res, 403, r === 'missing' ? 'setup_required' : 'setup_wrong');
+      if (r !== 'ok') return sendError(res, 403, { missing: 'setup_required', wrong: 'setup_wrong', locked: 'setup_locked' }[r]);
     }
     prunePending();
     const server = newKeyPair();
@@ -385,7 +417,7 @@ export function createApp({
   }
 
   async function phoneRequest(req, res, route, handler, preread, big = SMALL_BODY) {
-    const body = preread || await readJson(req, phoneBodyLimit(req, big));
+    const body = preread || await readPhoneBody(req, route, big);
     const dev = store.findDevice(typeof body.d === 'string' ? body.d : '');
     if (!dev) return sendError(res, 401, 'auth');
     const declared = req.headers[DEVICE_HEADER];
@@ -476,7 +508,7 @@ export function createApp({
       return { ok: true, accepted };
     },
 
-    approve(msg) {
+    approve(msg, dev) {
       const code = typeof msg.code === 'string' ? msg.code.replace(/\s+/g, '') : '';
       const now = Date.now();
       let found = null;
@@ -486,6 +518,7 @@ export function createApp({
       }
       if (!found || !/^\d{6}$/.test(code)) return { ok: false, error: 'code' };
       found.approved = true;
+      found.by = dev.id; // права будущей сессии — как у этого телефона
       wake(found);
       return { ok: true };
     },
@@ -493,7 +526,7 @@ export function createApp({
     sessions() {
       return {
         sessions: store.listSessions().map(([hash, x]) => ({
-          id: hash.slice(0, 16), ua: x.ua || 'Неизвестно', ip: x.ip || '', created: x.created, lastSeen: x.lastSeen || x.created,
+          id: hash.slice(0, 16), ua: x.ua || 'Неизвестно', ip: x.ip || '', created: x.created, lastSeen: x.lastSeen || x.created, by: x.by || null,
         })),
       };
     },
@@ -608,7 +641,7 @@ export function createApp({
       if (login.approved) {
         clearTimeout(login.timer);
         logins.delete(sid);
-        return sendJson(res, 200, { approved: true, expired: false }, { 'Set-Cookie': newSessionCookie(req) });
+        return sendJson(res, 200, { approved: true, expired: false }, { 'Set-Cookie': newSessionCookie(req, login.by) });
       }
       return null;
     };
@@ -671,8 +704,9 @@ export function createApp({
       return phoneRequest(req, res, route, phoneHandlers[name], body);
     }
     browserGuard(req);
-    requireSession(req);
-    if (name === 'devices') return sendJson(res, 200, devicesView());
+    const hash = requireSession(req);
+    if (name === 'devices') return sendJson(res, 200, { ...devicesView(), manage: sessionManages(hash) });
+    if (!sessionManages(hash)) return sendError(res, 403, 'owner');
     const r = name === 'devices/approve' ? approvePending(body.pairId) : rejectPending(body.pairId);
     if (r.error) return sendError(res, r.status, r.error);
     return sendJson(res, 200, r);
@@ -792,9 +826,10 @@ export function createApp({
           if (!store.devices.length) st.pending = revealedPending().map(({ pairId, name: n, sas, at }) => ({ pairId, name: n, sas, at }));
           return sendJson(res, 200, st);
         }
-        case 'devices':
-          requireSession(req);
-          return sendJson(res, 200, devicesView());
+        case 'devices': {
+          const hash = requireSession(req);
+          return sendJson(res, 200, { ...devicesView(), manage: sessionManages(hash) });
+        }
         case 'commands': {
           requireSession(req);
           const id = url.searchParams.get('device');
@@ -839,7 +874,7 @@ export function createApp({
       }
       if (name.startsWith('devices/')) {
         browserGuard(req);
-        requireSession(req);
+        if (!sessionManages(requireSession(req))) return sendError(res, 403, 'owner');
         let id;
         try { id = decodeURIComponent(name.slice('devices/'.length)); } catch { return sendError(res, 400, 'bad_request'); }
         if (!removeDevice(id)) return sendError(res, 404, 'not_found');
@@ -863,15 +898,17 @@ export function createApp({
     try { url = new URL(req.url, 'http://localhost'); } catch { url = null; }
     baseHeaders(res, !!url && url.pathname.startsWith(PREFIX));
     if (!url) return sendError(res, 400, 'bad_request');
-    if (hosts.size) {
-      const host = String(req.headers.host || '').toLowerCase().replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
-      if (!hosts.has(host)) return sendError(res, 421, 'host');
-    }
+    // DNS rebinding: имя из Host должно быть в ALLOWED_HOSTS; без списка — только IP-адрес или localhost.
+    const host = String(req.headers.host || '').toLowerCase().replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
+    if (hosts.size ? !hosts.has(host) : !literalHost(host)) return sendError(res, 421, 'host');
     try {
       await route(req, res, url);
     } catch (err) {
       if (err instanceof HttpError) {
-        sendError(res, err.status, err.code, err.status === 413 ? { Connection: 'close' } : undefined);
+        // Тело не дочитано (слишком большое, неверная подпись, занято): отвечаем и закрываем соединение, не читая его.
+        const unread = !req.complete;
+        if (unread) req.pause();
+        sendError(res, err.status, err.code, unread ? { Connection: 'close' } : undefined);
       } else {
         console.error('pc-bridge: ошибка обработки запроса:', err);
         sendError(res, 500, 'internal');

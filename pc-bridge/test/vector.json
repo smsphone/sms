@@ -46,5 +46,13 @@
     "plaintext": "{\"ok\":true,\"accepted\":0}",
     "n": "ICEiIyQlJicoKSor",
     "c": "DRuTEMqmc2_2Q0-VQTh_6XlTDAyX1_yBHRThU3AEeuustoJA7qYlpg"
+  },
+  "header": {
+    "method": "POST",
+    "path": "/api/v1/sync/messages",
+    "ts": "1766140000000",
+    "length": 123456,
+    "hk": "c1278561a7a02535654651d0461c3e36d66d1efdf0771da756d341d9e8693849",
+    "value": "1766140000000.6y1g02bz5WOvEIt7w3IDFF5xfSasZ-25CunP2WyYIrc"
   }
 }

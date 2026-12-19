@@ -199,10 +199,10 @@ export class Store {
 
   // ---------- сессии ----------
 
-  /** Новая сессия браузера: храним только хэш токена, краткое описание браузера и адрес. */
+  /** Новая сессия браузера: храним только хэш токена, краткое описание браузера, адрес и телефон, который её подтвердил. */
   addSession(hash, info = {}) {
     const now = Date.now();
-    this.state.sessions[hash] = { created: now, lastSeen: now, ua: info.ua || '', ip: info.ip || '' };
+    this.state.sessions[hash] = { created: now, lastSeen: now, ua: info.ua || '', ip: info.ip || '', by: info.by || null };
     const list = Object.entries(this.state.sessions).sort((a, b) => b[1].created - a[1].created);
     if (list.length > MAX_SESSIONS) this.state.sessions = Object.fromEntries(list.slice(0, MAX_SESSIONS));
     this.saveState();
@@ -211,6 +211,11 @@ export class Store {
   hasSession(hash) {
     const s = Object.hasOwn(this.state.sessions, hash) ? this.state.sessions[hash] : null;
     return !!s && Date.now() - s.created < SESSION_TTL;
+  }
+
+  /** Сведения о действующей сессии или null. */
+  session(hash) {
+    return this.hasSession(hash) ? this.state.sessions[hash] : null;
   }
 
   /** Отметить активность сессии. На диск пишем не чаще раза в 10 минут на сессию. */

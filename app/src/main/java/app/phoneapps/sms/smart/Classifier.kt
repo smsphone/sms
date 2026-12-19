@@ -82,6 +82,8 @@ object Classifier {
     /** «У вас есть 500 ₽ на …», «500 бонусов»: подаренный баланс магазина. */
     private val giftBalance = rx("у вас есть\\s+\\d[\\d\\s]*\\s?(₽|руб|бонус|балл)")
     private val percent = Regex("\\d\\s?%")
+    /** Обращение на «ты» и бытовые слова: так пишут знакомые, а не рассылки (те обращаются на «вы»). */
+    private val informal = rx("(привет|${NL}(ты|тебя|тебе|тобой|твой|твоя|твои|твоё|твое)${NR}|${NL}приходи${NR}|${NL}купил[аи]?${NR}|целую|обнимаю|${NL}мам[аы]?${NR}|${NL}пап[аы]?${NR})")
 
     // --- Риски ---
     private val linkRx = rx("(https?://[^\\s]+|www\\.[^\\s]+|(?<![@\\w.])[a-z0-9][a-z0-9.-]{0,60}\\.(ru|рф|su|com|net|org|info|online|site|xyz|top|me|io|app|pro|club|link|ly|cc|shop|store|website|space|biz|live|click)(/[^\\s]*)?)")
@@ -112,6 +114,14 @@ object Classifier {
         if (promoCode.containsMatchIn(t)) { ad += 2; strong = true; reasons += "код скидки" }
         if (giftBalance.containsMatchIn(t)) { ad += 1; reasons += "баланс в подарок" }
         if ('!' in t) { ad += 1; reasons += "!" }
+        // Незнакомый живой номер со ссылкой: короткая ссылка (clck.ru, vk.cc…) прячет адрес — почти всегда рассылка
+        // займов и «одобренных кредитов»; любая другая ссылка с такого номера — тоже признак рассылки.
+        val stranger = sender.kind == Senders.Kind.PHONE && sender.contactName == null
+        if (stranger) {
+            val hosts = linkRx.findAll(t).map { host(it.value) }.toList()
+            if (hosts.any { h -> h in shorteners || h.split('.').takeLast(2).joinToString(".") in shorteners }) { ad += 2; strong = true; reasons += "короткая ссылка" }
+            else if (hosts.isNotEmpty()) { ad += 1; reasons += "ссылка" }
+        }
 
         val amount = hasOperationAmount(t)
         val primary = opPrimary.containsMatchIn(t)
@@ -123,7 +133,10 @@ object Classifier {
         // поздравление «Подарок ждёт! Поздравляем» от незнакомого номера не прячем.
         val adEnough = when {
             sender.contactName != null -> strong && ad >= 4
-            sender.kind == Senders.Kind.PHONE -> (strong && ad >= 3) || ad >= 5
+            // Незнакомый номер: сильный признак (пометка, промокод, короткая ссылка) или 4 признака рассылки.
+            // Пишут на «ты» («Привет! Приходи…», «Мама, купила…») — как от контакта: только с сильным признаком.
+            sender.kind == Senders.Kind.PHONE ->
+                if (informal.containsMatchIn(t)) strong && ad >= 4 else (strong && ad >= 3) || ad >= 4
             else -> ad >= 2
         }
         // Банк из реестра (или отправитель, которому доверяет пользователь): блокировку, вход с нового устройства

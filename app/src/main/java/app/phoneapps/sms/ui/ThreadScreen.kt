@@ -108,7 +108,10 @@ fun ThreadScreen(threadId: Long, addressArg: String, initialText: String, onBack
     val sender = items.lastOrNull()?.sender ?: fallbackSender
     val unread = items.count { it.msg.incoming && !it.msg.read }
     // Ответ — с той SIM, которой шла последняя переписка в любую сторону (сами написали с другой — с неё и отвечаем).
-    val subId = items.lastOrNull { it.msg.subId >= 0 }?.msg?.subId ?: -1
+    // SIM вынули или выключили — её subId больше не действует: тогда SIM по умолчанию (-1).
+    val subId = (items.lastOrNull { it.msg.subId >= 0 }?.msg?.subId ?: -1).let { id ->
+        if (id >= 0 && android.telephony.SubscriptionManager.getSlotIndex(id) == android.telephony.SubscriptionManager.INVALID_SIM_SLOT_INDEX) -1 else id
+    }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { Graph.openThread = threadId }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { if (Graph.openThread == threadId) Graph.openThread = -1 }

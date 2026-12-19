@@ -11,7 +11,7 @@ class ClassifierTest {
     private fun bank(addr: String = "SBERBANK", name: String = "СберБанк") = SenderInfo(
         addr, Senders.kind(addr), null, BankMatch(listOf(name)), Official(name, listOf("900"), emptyList(), emptyList(), ""), null, false, false,
     )
-    private val stranger = SenderInfo("+79991234567", Senders.Kind.PHONE, null, null, null, null, false, false)
+    private val stranger = SenderInfo("+70000000505", Senders.Kind.PHONE, null, null, null, null, false, false)
     private val contact = stranger.copy(contactName = "Контакт")
     private val fake = SenderInfo("9OO", Senders.Kind.ALPHA, null, null, null, "СберБанк", false, false)
     // Вымышленная служба доставки карт и вымышленные номера.

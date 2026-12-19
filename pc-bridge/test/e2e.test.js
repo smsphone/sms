@@ -39,7 +39,7 @@ test('сквозной сценарий: подключение, события,
   // --- телефон: pair/start с обязательством и кодом настройки ---
   const phone = newKeyPair();
   const setup = srv.app.setupCode();
-  assert.match(setup, /^\d{6}$/);
+  assert.match(setup, /^\d{8}$/);
   assert.equal(fs.readFileSync(path.join(dataDir, 'data', 'setup-code'), 'utf8').trim(), setup, 'код лежит в файле');
   assert.equal(fs.statSync(path.join(dataDir, 'data', 'setup-code')).mode & 0o777, 0o600);
   r = await post('/api/v1/pair/start', { commit: b64u(sha256(phone.pub)), name: 'Телефон 1' });
@@ -285,7 +285,7 @@ test('сквозной сценарий: подключение, события,
   assert.equal(res.status, 401);
   r = await post('/api/v1/login/start', {});
   assert.equal(r.status, 409);
-  assert.match(srv.app.setupCode(), /^\d{6}$/, 'сервер снова свободен — новый код настройки');
+  assert.match(srv.app.setupCode(), /^\d{8}$/, 'сервер снова свободен — новый код настройки');
   assert.equal(fs.readFileSync(path.join(dd, 'setup-code'), 'utf8').trim(), srv.app.setupCode());
 });
 

@@ -65,6 +65,15 @@ object PcCrypto {
         return out.toByteArray().copyOf(len)
     }
 
+    /**
+     * Заголовок X-Phonepc-Auth: «ts.b64url(HMAC-SHA256(hk, "METHOD|path|ts|длина тела"))», hk = HKDF(K, пустая соль, "phonepc1 header").
+     * По нему сервер узнаёт телефон до чтения тела и только тогда принимает тело больше 8 КБ.
+     */
+    fun headerAuth(k: ByteArray, method: String, path: String, ts: Long, length: Int): String {
+        val hk = hkdf(k, ByteArray(0), "phonepc1 header", 32)
+        return "$ts." + b64(hmac(hk, "$method|$path|$ts|$length".toByteArray()))
+    }
+
     private fun hmac(key: ByteArray, data: ByteArray): ByteArray =
         Mac.getInstance("HmacSHA256").run { init(SecretKeySpec(if (key.isEmpty()) ByteArray(32) else key, "HmacSHA256")); doFinal(data) }
 

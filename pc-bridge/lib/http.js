@@ -55,7 +55,13 @@ export function readJson(req, limit = BODY_LIMIT) {
     req.on('data', (chunk) => {
       if (failed) return;
       size += chunk.length;
-      if (size > limit) { failed = true; reject(new HttpError(413, 'too_large')); return; }
+      if (size > limit) {
+        // Дальше не читаем: тело бросаем, соединение закроется после ответа 413.
+        failed = true;
+        req.pause();
+        reject(new HttpError(413, 'too_large'));
+        return;
+      }
       chunks.push(chunk);
     });
     req.on('end', () => {
@@ -88,27 +94,38 @@ function lastToken(v) {
 }
 
 /**
- * Адрес клиента. X-Forwarded-For доверяем только прокси на этой же машине (берём последний адрес — его дописал прокси).
- * loopback — проверка «соединение с этой машины» (подменяется в тестах).
+ * Адрес клиента. X-Forwarded-For берём только от доверенного прокси (TRUST_PROXY=loopback и соединение с этой машины),
+ * последний адрес — его дописал прокси. proxied(req) — «запрос пришёл от доверенного прокси».
  */
-export function clientIp(req, loopback = fromLoopback) {
+export function clientIp(req, proxied = () => false) {
   const peer = req.socket.remoteAddress || '';
-  if (loopback(req)) {
+  if (proxied(req)) {
     const fwd = lastToken(req.headers['x-forwarded-for']);
     if (fwd) return fwd;
   }
   return peer.startsWith('::ffff:') ? peer.slice(7) : peer;
 }
 
-/** Запрос пришёл по HTTPS: свой TLS или локальный прокси с X-Forwarded-Proto: https. */
-export function isHttps(req, loopback = fromLoopback) {
+/** Запрос пришёл по HTTPS: свой TLS или доверенный прокси с X-Forwarded-Proto: https. */
+export function isHttps(req, proxied = () => false) {
   if (req.socket.encrypted) return true;
-  return loopback(req) && lastToken(req.headers['x-forwarded-proto']).toLowerCase() === 'https';
+  return proxied(req) && lastToken(req.headers['x-forwarded-proto']).toLowerCase() === 'https';
 }
 
 /** Запрос с этой же машины напрямую, а не через прокси (нет заголовков X-Forwarded-*). */
 export function isDirectLocal(req, loopback = fromLoopback) {
   return loopback(req) && !req.headers['x-forwarded-for'] && !req.headers['x-forwarded-proto'];
+}
+
+/**
+ * Имя в заголовке Host без ALLOWED_HOSTS: только IP-адрес или localhost.
+ * Любое другое имя может указывать на сервер через DNS rebinding — его нужно перечислить в ALLOWED_HOSTS.
+ */
+export function literalHost(host) {
+  if (!host) return false;
+  if (host === 'localhost' || host.endsWith('.localhost')) return true;
+  if (/^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/.test(host)) return true;
+  return host.includes(':') && /^[0-9a-f:.]+$/.test(host); // IPv6 (скобки уже сняты)
 }
 
 /** Простое скользящее окно: не больше max событий за windowMs на ключ. */
@@ -183,8 +200,8 @@ export function httpsRequiredPage(httpsUrl) {
 ${link}
 <p>Как открыть по HTTPS (любой способ):</p>
 <ul>
-<li>Tailscale: на сервере <code>tailscale serve --bg 8790</code>, затем откройте адрес вида <code>https://server.example.ts.net/</code>.</li>
-<li>Свой обратный прокси на этой же машине (например, Caddy: <code>reverse_proxy 127.0.0.1:8790</code>). Прокси должен передавать заголовок <code>X-Forwarded-Proto: https</code>.</li>
+<li>Tailscale: на сервере <code>tailscale serve --bg 8790</code>, серверу задайте <code>TRUST_PROXY=loopback</code> и <code>ALLOWED_HOSTS=server.example.ts.net</code>, затем откройте адрес вида <code>https://server.example.ts.net/</code>.</li>
+<li>Свой обратный прокси на этой же машине (например, Caddy: <code>reverse_proxy 127.0.0.1:8790</code>). Прокси должен передавать заголовок <code>X-Forwarded-Proto: https</code>, а серверу нужна переменная <code>TRUST_PROXY=loopback</code>: без неё заголовкам прокси сервер не верит.</li>
 <li>Встроенный TLS: задайте серверу переменные <code>TLS_CERT</code> и <code>TLS_KEY</code> (файлы сертификата и ключа в PEM) и откройте <code>https://</code>-адрес на порту <code>TLS_PORT</code> (по умолчанию 8791).</li>
 <li>На самом сервере страница открывается и без HTTPS: <code>http://127.0.0.1:8790/</code>.</li>
 </ul>

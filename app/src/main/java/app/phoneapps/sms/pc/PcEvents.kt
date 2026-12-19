@@ -62,9 +62,13 @@ object PcEvents {
  * Доступ — разрешение NUMBER_INFO (signature) и ещё раз проверка подписи звонящего в каждом вызове.
  */
 class PcEventsProvider : ContentProvider() {
-    override fun onCreate() = true
+    /** Провайдер создаётся раньше SmsApp.onCreate: связь с ПК поднимаем сами, иначе первый звонок «Телефона» потеряется. */
+    override fun onCreate(): Boolean {
+        context?.let(PcLink::init)
+        return true
+    }
 
-    private fun trusted() = context?.let(Peer::callerTrusted) == true
+    private fun trusted() = context?.let { PcLink.init(it); Peer.callerTrusted(it) } == true
 
     override fun insert(uri: Uri, v: ContentValues?): Uri? {
         if (!trusted() || uri.lastPathSegment != "call" || v == null) return null
@@ -73,8 +77,9 @@ class PcEventsProvider : ContentProvider() {
         val at = v.getAsLong("at") ?: System.currentTimeMillis()
         if (kind == "call" && System.currentTimeMillis() - at > PcLink.CALL_TTL_MS) return null
         val tag = v.getAsString("tag")?.takeIf { it in TAGS }
-        PcLink.report(kind, from, v.getAsString("name"), null, tag, null, v.getAsString("note"), at, v.getAsString("logo"))
-        return uri
+        // null — «Телефон» не отметит пропущенный как отправленный и попробует снова при следующем.
+        val ok = runCatching { PcLink.report(kind, from, v.getAsString("name"), null, tag, null, v.getAsString("note"), at, v.getAsString("logo")) }.getOrDefault(false)
+        return if (ok) uri else null
     }
 
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?, args: Array<out String>?, sort: String?): Cursor? {

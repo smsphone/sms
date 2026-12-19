@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { newKeyPair, sharedSecret, deriveKeys, seal, b64u, sha256, AAD } from '../lib/crypto.js';
+import { newKeyPair, sharedSecret, deriveKeys, seal, b64u, sha256, AAD, headerKey, headerMac } from '../lib/crypto.js';
 
 // Закрытые ключи — SHA-256 от фиксированных строк (оба меньше порядка кривой).
 const label = (s) => crypto.createHash('sha256').update(s).digest('hex');
@@ -62,6 +62,12 @@ export function buildVector() {
       response: { aad: AAD.response(confirmPath, confirm.n), nonce: confirmRespNonce, plaintext: confirmRespPlain, n: confirmResp.n, c: confirmResp.c },
     },
     response: { requestNonce: env.n, aad: AAD.response(path_, env.n), nonce: respNonce, plaintext: respPlain, n: resp.n, c: resp.c },
+    // Заголовок X-Phonepc-Auth: ts + "." + b64url(HMAC-SHA256(HKDF(K, "", "phonepc1 header"), "POST|path|ts|length")).
+    header: {
+      method: 'POST', path: '/api/v1/sync/messages', ts: '1766140000000', length: 123456,
+      hk: headerKey(k).toString('hex'),
+      value: '1766140000000.' + b64u(headerMac(headerKey(k), 'POST', '/api/v1/sync/messages', '1766140000000', 123456)),
+    },
   };
 }
 

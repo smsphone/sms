@@ -69,9 +69,17 @@ object PcLink {
     private val _state = MutableStateFlow(PcState())
     val state: StateFlow<PcState> = _state
 
+    /**
+     * Можно звать сколько угодно раз и из любого потока: провайдер событий (PcEventsProvider) создаётся раньше
+     * SmsApp.onCreate, и звонок от «Телефона» может прийти до того, как приложение досчитало своё.
+     */
     fun init(ctx: Context) {
-        app = ctx.applicationContext
-        refresh()
+        if (::app.isInitialized) return
+        synchronized(this) {
+            if (::app.isInitialized) return
+            app = ctx.applicationContext
+            refresh()
+        }
     }
 
     private fun refresh() {
@@ -105,16 +113,21 @@ object PcLink {
     private class Http(val code: Int, val body: String)
 
     /** POST JSON. Перед соединением имя сервера проверяется: все его адреса — домашняя сеть или VPN. */
-    private fun post(base: String, path: String, body: String, readTimeout: Int = 10000, device: String? = null): Http {
+    private fun post(base: String, path: String, body: String, readTimeout: Int = 10000, device: String? = null, k: ByteArray? = null): Http {
         PcAddress.checkResolved(base)
+        val bytes = body.toByteArray()
         val c = URL(base + path).openConnection() as HttpURLConnection
         try {
             c.connectTimeout = 4000; c.readTimeout = readTimeout; c.requestMethod = "POST"; c.doOutput = true
             c.instanceFollowRedirects = false; c.useCaches = false
+            c.setFixedLengthStreamingMode(bytes.size)
             c.setRequestProperty("Content-Type", "application/json")
-            // id телефона в заголовке: сервер примет большое тело (выгрузку переписки) только от известного телефона.
-            if (device != null) c.setRequestProperty("X-Phonepc-Device", device)
-            c.outputStream.use { it.write(body.toByteArray()) }
+            // id телефона и подпись (ключ, путь, время, длина): сервер проверит их до чтения тела и только тогда примет больше 8 КБ.
+            if (device != null && k != null) {
+                c.setRequestProperty("X-Phonepc-Device", device)
+                c.setRequestProperty("X-Phonepc-Auth", PcCrypto.headerAuth(k, "POST", path, System.currentTimeMillis(), bytes.size))
+            }
+            c.outputStream.use { it.write(bytes) }
             val code = c.responseCode
             val text = (if (code < 400) c.inputStream else c.errorStream)?.use { it.readBytes().decodeToString() }.orEmpty()
             return Http(code, text)
@@ -138,7 +151,7 @@ object PcLink {
         var last: Exception? = null
         for (u in urls) {
             val sealed = PcCrypto.seal(k, "phonepc1 $path", payload.put("ts", System.currentTimeMillis()).toString().toByteArray())
-            val r = try { post(u, path, JSONObject().put("d", dev).put("n", sealed.n).put("c", sealed.c).toString(), readTimeout, dev) }
+            val r = try { post(u, path, JSONObject().put("d", dev).put("n", sealed.n).put("c", sealed.c).toString(), readTimeout, dev, k) }
                 catch (e: Exception) { last = e; continue }
             if (r.code == 401) throw PcAuthError()
             if (r.code == 410) throw IllegalStateException("Заявка на подключение устарела: начните заново")
@@ -165,6 +178,9 @@ object PcLink {
         "not_revealed" -> "Новый телефон ещё не закончил подключение"
         "not_found" -> "Такого телефона уже нет"
         "rate" -> "Слишком много попыток, подождите минуту"
+        "busy" -> "Сервер ещё принимает предыдущую выгрузку: повторим позже"
+        "setup_locked" -> "Слишком много неверных кодов: подключение закрыто. На сервере удалите файл setup-code или перезапустите сервер, потом введите новый код"
+        "host" -> "Сервер не принимает этот адрес: добавьте его в ALLOWED_HOSTS на сервере"
         else -> "Ошибка сервера: $code"
     }
 
@@ -311,17 +327,23 @@ object PcLink {
      * Поставить событие в очередь, если подключено и такой вид включён.
      * kind: sms | call | missed; tag: bank | code | spam | personal | service.
      */
+    /**
+     * Поставить событие в очередь на компьютер. false — приложение ещё не готово (такого быть не должно: init зовут
+     * и провайдер, и SmsApp). Не на главном потоке (провайдер, приёмник SMS) очередь пишется сразу: событие не
+     * потеряется, даже если процесс завершится сразу после ответа «Телефону».
+     */
     fun report(kind: String, number: String, name: String? = null, text: String? = null, tag: String? = null, code: String? = null,
-               note: String? = null, at: Long = System.currentTimeMillis(), logo: String? = null) {
-        if (BuildConfig.DEMO || !::app.isInitialized) return
+               note: String? = null, at: Long = System.currentTimeMillis(), logo: String? = null): Boolean {
+        if (BuildConfig.DEMO) return true
+        if (!::app.isInitialized) return false
         val s = _state.value
-        if (!s.linked || !wants(kind, tag)) return
-        if (kind == "call" && System.currentTimeMillis() - at > CALL_TTL_MS) return
+        if (!s.linked || !wants(kind, tag)) return true
+        if (kind == "call" && System.currentTimeMillis() - at > CALL_TTL_MS) return true
         val e = JSONObject().put("id", UUID.randomUUID().toString()).put("kind", kind).put("at", at).put("from", number)
             .put("name", name ?: JSONObject.NULL).put("text", text ?: JSONObject.NULL).put("tag", tag ?: JSONObject.NULL)
             .put("code", code ?: JSONObject.NULL).put("note", note ?: JSONObject.NULL)
             .put("logo", logo?.takeIf { LOGO.matches(it) } ?: JSONObject.NULL)
-        Graph.scope.launch(Dispatchers.IO) {
+        val enqueue = {
             synchronized(qLock) {
                 val q = readQueue(); q.put(e)
                 writeQueue(if (q.length() > MAX_QUEUE) JSONArray().also { n -> for (i in q.length() - MAX_QUEUE until q.length()) n.put(q.get(i)) } else q)
@@ -329,8 +351,14 @@ object PcLink {
             refresh()
             // Страховка: если процесс завершится посреди отправки, очередь дошлёт задача JobScheduler.
             schedule()
+        }
+        val main = android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
+        if (!main) enqueue()
+        Graph.scope.launch(Dispatchers.IO) {
+            if (main) enqueue()
             flush()
         }
+        return true
     }
 
     /** Включён ли этот вид событий в «Что отправлять». */

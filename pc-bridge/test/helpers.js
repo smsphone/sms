@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { startServer } from '../lib/app.js';
-import { newKeyPair, sharedSecret, deriveKeys, seal, open, unb64u, b64u, sha256, AAD } from '../lib/crypto.js';
+import { newKeyPair, sharedSecret, deriveKeys, seal, open, unb64u, b64u, sha256, AAD, headerKey, headerMac } from '../lib/crypto.js';
 
 export const JSON_H = { 'Content-Type': 'application/json' };
 export const CHROME_WIN = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
@@ -12,13 +12,19 @@ export const CONFIRM = '/api/v1/pair/confirm';
 
 export const postTo = (base, p, body, headers = {}) => fetch(base + p, { method: 'POST', headers: { ...JSON_H, ...headers }, body: JSON.stringify(body) });
 
+/** Заголовки телефона: id и подпись X-Phonepc-Auth = ts.b64url(HMAC(headerKey(K), "POST|path|ts|length")). */
+export function phoneHeaders(deviceId, k, p, length, ts = Date.now()) {
+  return { 'X-Phonepc-Device': deviceId, 'X-Phonepc-Auth': `${ts}.${b64u(headerMac(headerKey(k), 'POST', p, String(ts), length))}` };
+}
+
 /** «Телефон»: зашифрованный запрос и расшифровка ответа (AAD ответа содержит nonce запроса). */
 export function phoneClient(base, deviceId, k) {
   const envelope = (p, msg) => ({ d: deviceId, ...seal(k, AAD.request(p), msg) });
   async function call(p, msg) {
     const env = envelope(p, msg);
-    // Как настоящий телефон: id в заголовке, чтобы сервер принял большое тело (sync/messages).
-    const res = await postTo(base, p, env, { 'X-Phonepc-Device': deviceId });
+    // Как настоящий телефон: id и подпись в заголовках, чтобы сервер принял большое тело (sync/messages).
+    const length = Buffer.byteLength(JSON.stringify(env));
+    const res = await postTo(base, p, env, phoneHeaders(deviceId, k, p, length));
     const body = await res.json();
     if (res.status !== 200) return { status: res.status, body };
     assert.equal(open(k, 'phonepc1 resp ' + p, body.n, body.c), null, 'ответ без nonce запроса не открывается');

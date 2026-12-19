@@ -3,7 +3,9 @@
 // Переменные окружения:
 //   PORT (8790), HOST (0.0.0.0), DATA_DIR (./data), ALLOWED_HOSTS (необязательно, через запятую);
 //   TLS_CERT, TLS_KEY — файлы PEM: тогда ещё и HTTPS на TLS_PORT (8791);
-//   BROWSER_HTTP — deny (по умолчанию: страница и вход браузера только по HTTPS или с этой машины) | allow.
+//   BROWSER_HTTP — deny (по умолчанию: страница и вход браузера только по HTTPS или с этой машины) | allow;
+//   TRUST_PROXY — off (по умолчанию) | loopback: верить X-Forwarded-Proto/For от прокси на этой машине.
+//   Без ALLOWED_HOSTS сервер отвечает только на IP-адрес или localhost в заголовке Host (защита от DNS rebinding).
 import fs from 'node:fs';
 import { createApp, listen } from './lib/app.js';
 
@@ -14,6 +16,7 @@ const host = env.HOST || '0.0.0.0';
 const dataDir = env.DATA_DIR || './data';
 const allowedHosts = (env.ALLOWED_HOSTS || '').split(',').map((s) => s.trim()).filter(Boolean);
 const browserHttp = (env.BROWSER_HTTP || 'deny').toLowerCase();
+const trustProxy = (env.TRUST_PROXY || 'off').toLowerCase();
 
 function fail(text) {
   console.error('pc-bridge: ' + text);
@@ -24,6 +27,7 @@ for (const [name, v] of [['PORT', port], ['TLS_PORT', tlsPort]]) {
   if (!Number.isInteger(v) || v < 0 || v > 65535) fail(`неверный ${name}`);
 }
 if (!['deny', 'allow'].includes(browserHttp)) fail('BROWSER_HTTP: deny или allow');
+if (!['off', 'loopback'].includes(trustProxy)) fail('TRUST_PROXY: off или loopback');
 if (!!env.TLS_CERT !== !!env.TLS_KEY) fail('TLS_CERT и TLS_KEY задаются вместе');
 
 let tls = null;
@@ -39,7 +43,7 @@ const httpsUrl = tls ? (req) => {
   return /^[A-Za-z0-9.\-[\]:]+$/.test(name) ? `https://${name}:${tlsPort}/` : null;
 } : null;
 
-const app = createApp({ dataDir, allowedHosts, browserHttp, httpsUrl });
+const app = createApp({ dataDir, allowedHosts, browserHttp, trustProxy, httpsUrl });
 app.startTimers();
 const servers = [await listen(app, { port, host })];
 console.log(`pc-bridge: HTTP ${host}:${servers[0].port}, данные в ${dataDir}`);
@@ -47,6 +51,7 @@ if (tls) {
   servers.push(await listen(app, { port: tlsPort, host, tls }));
   console.log(`pc-bridge: HTTPS ${host}:${servers[1].port}`);
 }
+if (!allowedHosts.length) console.log('pc-bridge: ALLOWED_HOSTS не задан — принимаются только запросы на IP-адрес или localhost');
 if (browserHttp === 'allow') console.log('pc-bridge: BROWSER_HTTP=allow — вход браузера по обычному HTTP разрешён (небезопасно в общей сети)');
 
 for (const sig of ['SIGINT', 'SIGTERM']) {

@@ -108,6 +108,23 @@ export function safeEqualBuf(a, b) {
 }
 
 /** Случайный 6-значный код (равномерно). */
+/** Код настройки первого телефона: 8 цифр. */
+export function randomCode8() {
+  return String(crypto.randomInt(0, 100000000)).padStart(8, '0');
+}
+
+export const INFO_HEADER = 'phonepc1 header';
+
+/** Ключ подписи заголовка X-Phonepc-Auth: HKDF-SHA256(K, пустая соль, "phonepc1 header"). */
+export function headerKey(k) {
+  return hkdf(k, Buffer.alloc(0), INFO_HEADER, 32);
+}
+
+/** Подпись заголовка: HMAC-SHA256(headerKey, "METHOD|path|ts|contentLength"). */
+export function headerMac(hk, method, path, ts, length) {
+  return crypto.createHmac('sha256', hk).update(`${method}|${path}|${ts}|${length}`, 'utf8').digest();
+}
+
 export function randomCode6() {
   return String(crypto.randomInt(0, 1000000)).padStart(6, '0');
 }

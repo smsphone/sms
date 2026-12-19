@@ -82,6 +82,31 @@ class ClassifierSafetyTest {
         assertTrue(Classifier.classify("Акция! Скидки и бонусы, кешбэк 10%, оформите карту уже сейчас, успейте!", stranger).hidden)
     }
 
+    // --- Частая рассылка с живых номеров: займы, «одобренные кредиты», скидки ---
+
+    @Test fun loanSpamWithShortLinkFromUnknownPhoneIsHidden() {
+        val v = Classifier.classify("Займ до 30000 руб без отказа! Одобрение за 5 минут. Переходите: clck.ru/abc", stranger)
+        assertEquals(MsgClass.AD, v.cls); assertTrue(v.hidden)
+    }
+
+    @Test fun approvedCreditWithShortLinkFromUnknownPhoneIsHidden() {
+        val v = Classifier.classify("Вам одобрен кредит 150000 р. Получите по ссылке vk.cc/xyz", stranger)
+        assertEquals(MsgClass.AD, v.cls); assertTrue(v.hidden)
+    }
+
+    @Test fun discountTodayFromUnknownPhoneIsHidden() {
+        assertTrue(Classifier.classify("Скидка 50% на всё в магазине, только сегодня!", stranger).hidden)
+    }
+
+    @Test fun linkFromContactIsNotCountedAsAd() {
+        shown("Привет! Вот ссылка на скидки до конца недели: clck.ru/abc", contact)
+    }
+
+    @Test fun personalMessagesWithLinkFromUnknownPhoneAreShown() {
+        shown("Привет, это я с нового номера. Фото с праздника тут: example.com/photo", stranger)
+        shown("Мама, купила тебе подарок! Скидка была 30%, смотри example.com/item", stranger)
+    }
+
     @Test fun shortSenderAdStillHidden() {
         assertTrue(Classifier.classify("Скидки только сегодня! Подробнее на сайте", shop).hidden)
     }

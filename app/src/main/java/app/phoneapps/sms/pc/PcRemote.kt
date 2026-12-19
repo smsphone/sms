@@ -106,14 +106,24 @@ class PcRemoteService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Служба запущена через startForegroundService: startForeground обязателен в любом случае, даже если
+        // сразу остановимся (иначе Android завершит процесс). Сначала он, потом решаем, нужна ли служба.
+        val started = runCatching {
+            val n = note("Подключение…")
+            if (Build.VERSION.SDK_INT >= 34) startForeground(NOTE_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE) else startForeground(NOTE_ID, n)
+        }.onFailure { Log.i("PcRemote", "startForeground: " + it.javaClass.simpleName) }.isSuccess
         if (intent?.action == "stop") {
-            PcLink.setPrefs(PcLink.state.value.prefs.copy(remote = false)); stopSelf(); return START_NOT_STICKY
+            PcLink.setPrefs(PcLink.state.value.prefs.copy(remote = false))
+            stop(); return START_NOT_STICKY
         }
-        if (!PcRemote.wanted()) { stopSelf(); return START_NOT_STICKY }
-        val n = note("Подключение…")
-        if (Build.VERSION.SDK_INT >= 34) startForeground(NOTE_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE) else startForeground(NOTE_ID, n)
+        if (!started || !PcRemote.wanted()) { stop(); return START_NOT_STICKY }
         if (loop?.isActive != true) loop = scope.launch { run() }
         return START_STICKY
+    }
+
+    private fun stop() {
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        stopSelf()
     }
 
     override fun onDestroy() {
@@ -164,7 +174,7 @@ class PcRemoteService : Service() {
                 status(false, "Нет связи, повтор через ${backoff / 1000} с"); delay(backoff); backoff = (backoff * 2).coerceAtMost(5 * 60_000)
             }
         }
-        stopSelf()
+        stop()
     }
 
     // ---------- Команды ----------

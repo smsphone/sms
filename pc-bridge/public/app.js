@@ -9,6 +9,7 @@ import { Messenger } from './chat.js';
 const BASE_TITLE = document.title;
 const RING_MS = 60000;
 const PAGE = 100;
+const OWNER_ONLY = 'Разрешать и отключать телефоны может телефон-владелец (подключённый первым) или браузер, вход которого он подтвердил.';
 
 const main = $('main');
 
@@ -610,7 +611,9 @@ class Feed {
     }
   }
 
-  applyDevices({ devices, pending }) {
+  applyDevices({ devices, pending, manage }) {
+    // manage приходит только в ответе GET /devices (SSE его не несёт): права этой сессии не меняются на лету.
+    if (manage !== undefined) this.manage = manage;
     this.devices = devices || [];
     this.devMap = new Map(this.devices.map((d) => [d.id, d]));
     const prevPending = new Set(this.pending.map((p) => p.pairId));
@@ -663,13 +666,14 @@ class Feed {
       else snack(r.deviceId ? `Телефон «${p.name}» подключён` : 'Разрешено. Ждём подтверждения на новом телефоне');
     } catch (e) {
       if (e.status === 401) { refresh(); return; }
-      snack(e.code === 'expired' ? 'Заявка устарела' : 'Не получилось: ' + e.code);
+      snack(e.code === 'expired' ? 'Заявка устарела' : e.code === 'owner' ? OWNER_ONLY : 'Не получилось: ' + e.code);
     }
     this.loadDevices();
   }
 
   pendingActions(p) {
     const box = h('div', { class: 'np-actions' });
+    if (!this.manage) return h('span', { class: 'muted small', text: OWNER_ONLY });
     if (p.phoneConfirmed) {
       box.append(h('button', { class: 'btn filled', type: 'button', onclick: () => this.decidePending(p, true) }, 'Разрешить'));
     } else {
@@ -701,7 +705,7 @@ class Feed {
         h('div', { class: 'muted small', text: seenText(d.lastSeen) + ' · подключён ' + new Date(d.pairedAt).toLocaleDateString('ru-RU') }));
       const rename = h('button', { class: 'btn text small', type: 'button' }, 'Переименовать');
       const off = h('button', { class: 'btn text small danger-text', type: 'button' }, 'Отключить');
-      const el = h('div', { class: 'dev-row' }, h('span', { class: 'dev-dot big dev-c' + d.color }), info, h('div', { class: 'dev-btns' }, rename, off));
+      const el = h('div', { class: 'dev-row' }, h('span', { class: 'dev-dot big dev-c' + d.color }), info, h('div', { class: 'dev-btns' }, rename, this.manage ? off : null));
 
       rename.addEventListener('click', () => {
         editing = d.id;
@@ -741,7 +745,8 @@ class Feed {
           await api('DELETE', '/devices/' + encodeURIComponent(d.id));
           snack('Телефон отключён');
         } catch (e) {
-          if (e.status !== 404 && e.status !== 401) snack('Не удалось отключить');
+          if (e.code === 'owner') snack(OWNER_ONLY);
+          else if (e.status !== 404 && e.status !== 401) snack('Не удалось отключить');
         }
         if (last) { dlg.close(); refresh(); } else this.loadDevices();
       });

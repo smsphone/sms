@@ -99,6 +99,9 @@ class PcTest {
         assertEquals(pr.getString("plaintext"), PcCrypto.open(k, "phonepc1 resp /api/v1/pair/confirm " + req.n, pr.getString("n"), pr.getString("c")).decodeToString())
         val r = v.getJSONObject("response")
         assertEquals(r.getString("plaintext"), PcCrypto.open(k, "phonepc1 resp " + v.getString("path") + " " + sealed.n, r.getString("n"), r.getString("c")).decodeToString())
+        // Подпись заголовка X-Phonepc-Auth (сервер проверяет её до чтения большого тела).
+        val h = v.getJSONObject("header")
+        assertEquals(h.getString("value"), PcCrypto.headerAuth(k, h.getString("method"), h.getString("path"), h.getString("ts").toLong(), h.getInt("length")))
         // Без nonce запроса старый ответ не открывается.
         assertThrows(Exception::class.java) { PcCrypto.open(k, "phonepc1 resp " + v.getString("path"), r.getString("n"), r.getString("c")) }
     }
