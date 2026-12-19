@@ -8,6 +8,8 @@ export const COMMAND_TTL = { send: 10 * MIN, call: 10 * MIN };
 export const DEFAULT_TTL = 7 * DAY;
 export const REDELIVER_MS = 2 * MIN;
 const KEEP_FINAL = 100; // сколько завершённых команд помнить
+/** Незавершённых команд (queued и delivered) на телефон не больше этого: дальше — 429. */
+export const MAX_OPEN = 200;
 const FINAL = new Set(['done', 'failed', 'expired']);
 
 const SEND_TEXT_MAX = 2000;
@@ -107,6 +109,13 @@ export class CommandQueue {
   /** Последние n команд, сначала новые. */
   list(n = 50) {
     return [...this.cmds.values()].slice(-n).reverse();
+  }
+
+  /** Сколько команд ещё не завершено (ждут телефон или выданы ему). */
+  openCount() {
+    let n = 0;
+    for (const c of this.cmds.values()) if (c.state === 'queued' || c.state === 'delivered') n++;
+    return n;
   }
 
   queued() {

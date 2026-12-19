@@ -1,4 +1,4 @@
-# Выкладывает релиз «Сообщения» из ветки release-upload: в ней лежат уже подписанный APK, manifest.json, TAG и NOTES.md
+# Выкладывает релиз «Сообщения» из ветки release-upload: в ней лежат уже подписанный APK, manifest.json, TAG, COMMIT и NOTES.md
 # (их кладёт scripts/release.py publish, он же заранее проверяет подпись APK). Ключ подписи на GitHub не хранится:
 # сборка и подпись только у автора.
 name: release
@@ -14,9 +14,10 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: release-upload
+          persist-credentials: false
 
       - name: Проверить APK по manifest.json
         run: |
@@ -37,9 +38,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="$(cat TAG)"
+          # Метка ставится на коммит, из которого собран APK (файл COMMIT кладёт release.py); без него — на main.
+          target=main
+          if [ -f COMMIT ]; then
+            target="$(tr -d '[:space:]' < COMMIT)"
+            [[ "$target" =~ ^[0-9a-f]{40}$ ]] || { echo "COMMIT: не похоже на SHA коммита" >&2; exit 1; }
+          fi
           file=$(python3 -c 'import json; print(next(iter(json.load(open("manifest.json"))["apps"].values()))["file"])')
-          gh release create "$tag" "$file" manifest.json --repo "$GITHUB_REPOSITORY" --target main \
+          gh release create "$tag" "$file" manifest.json --repo "$GITHUB_REPOSITORY" --target "$target" \
             --title "Сообщения ${tag#v}" --notes-file NOTES.md
 
       - name: Удалить ветку загрузки
-        run: git push origin --delete release-upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/release-upload"

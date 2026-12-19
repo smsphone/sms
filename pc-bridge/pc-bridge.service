@@ -19,7 +19,7 @@ Environment=DATA_DIR=/var/lib/pc-bridge
 # (защита от DNS rebinding). IP-адреса и localhost принимаются всегда. Без этой строки принимаются ещё имена
 # *.local, *.home.arpa, *.lan, *.internal и *.ts.net. Замените на свои:
 #Environment=ALLOWED_HOSTS=server.example.ts.net,pc.home.arpa
-# Первый телефон — только из этих сетей (CIDR через запятую):
+# Первый телефон — только из этих сетей (CIDR через запятую). Рекомендуется: раскомментируйте и впишите свою сеть.
 #Environment=SETUP_FROM=192.168.0.0/24
 # Сервер за tailscale serve или Caddy на этой же машине: верить их X-Forwarded-Proto/For.
 #Environment=TRUST_PROXY=loopback
@@ -51,6 +51,13 @@ RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 CapabilityBoundingSet=
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+# Запрещённый вызов получает ошибку, а не убивает процесс.
+SystemCallErrorNumber=EPERM
+PrivateIPC=yes
+RemoveIPC=yes
+MemoryMax=256M
+TasksMax=64
 ProtectProc=invisible
 ProcSubset=pid
 ProtectKernelLogs=true

@@ -20,11 +20,11 @@ export function phoneHeaders(deviceId, k, p, length, ts = Date.now()) {
 /** «Телефон»: зашифрованный запрос и расшифровка ответа (AAD ответа содержит nonce запроса). */
 export function phoneClient(base, deviceId, k) {
   const envelope = (p, msg) => ({ d: deviceId, ...seal(k, AAD.request(p), msg) });
-  async function call(p, msg) {
+  async function call(p, msg, headers = {}) {
     const env = envelope(p, msg);
     // Как настоящий телефон: id и подпись в заголовках, чтобы сервер принял большое тело (sync/messages).
     const length = Buffer.byteLength(JSON.stringify(env));
-    const res = await postTo(base, p, env, phoneHeaders(deviceId, k, p, length));
+    const res = await postTo(base, p, env, { ...headers, ...phoneHeaders(deviceId, k, p, length) });
     const body = await res.json();
     if (res.status !== 200) return { status: res.status, body };
     assert.equal(open(k, 'phonepc1 resp ' + p, body.n, body.c), null, 'ответ без nonce запроса не открывается');
@@ -33,25 +33,17 @@ export function phoneClient(base, deviceId, k) {
   return { envelope, call };
 }
 
-/** Полное подключение первого телефона: start (commit + код настройки) → reveal → confirm. */
-export async function pairPhone(base, name, setup) {
-  const phone = newKeyPair();
-  let r = await postTo(base, '/api/v1/pair/start', { commit: b64u(sha256(phone.pub)), name, setup });
-  assert.equal(r.status, 200);
-  const { pairId, serverPub } = await r.json();
-  const sPub = unb64u(serverPub);
-  const { k, sas } = deriveKeys(sharedSecret(phone.ecdh, sPub), phone.pub, sPub);
-  r = await postTo(base, '/api/v1/pair/reveal', { pairId, pub: b64u(phone.pub) });
-  assert.equal(r.status, 200);
-  const client = phoneClient(base, pairId, k);
-  const res = await client.call(CONFIRM, { ts: Date.now(), name });
-  assert.deepEqual(res.body, { ok: true, deviceId: pairId });
-  return { pairId, k, sas, ...client };
+/** Полное подключение первого телефона: start (только commit) → reveal → confirm (код настройки — внутри конверта). */
+export async function pairPhone(base, name, setup, headers = {}) {
+  const p = await startPhone(base, name, headers);
+  const res = await p.call(CONFIRM, { ts: Date.now(), name, setup }, headers);
+  assert.deepEqual(res.body, { ok: true, deviceId: p.pairId });
+  return p;
 }
 
 /** Войти браузером: login/start → телефон approve → login/wait. */
-export async function browserLogin(base, phoneCall, ua) {
-  const headers = ua ? { 'User-Agent': ua } : {};
+export async function browserLogin(base, phoneCall, ua, extra = {}) {
+  const headers = { ...extra, ...(ua ? { 'User-Agent': ua } : {}) };
   let r = await postTo(base, '/api/v1/login/start', {}, headers);
   assert.equal(r.status, 200);
   const login = await r.json();
@@ -65,6 +57,8 @@ export async function browserLogin(base, phoneCall, ua) {
 
 export function cookieFrom(res) {
   const sc = res.headers.get('set-cookie');
+  assert.ok(sc, 'нет Set-Cookie');
+  assert.match(sc, /^(pb_session|__Host-pb_session)=/);
   assert.ok(sc, 'нет Set-Cookie');
   assert.match(sc, /HttpOnly/);
   assert.match(sc, /SameSite=Strict/);
@@ -103,17 +97,17 @@ export function sseReader(body) {
 
 // ---------- несколько телефонов ----------
 
-/** Начать подключение телефона до pair/reveal включительно (setup — только для первого телефона). */
-export async function startPhone(base, name, setup) {
+/** Начать подключение телефона до pair/reveal включительно. needSetup — сервер просит код настройки в confirm. */
+export async function startPhone(base, name, headers = {}) {
   const phone = newKeyPair();
-  let r = await postTo(base, '/api/v1/pair/start', { commit: b64u(sha256(phone.pub)), name, setup });
+  let r = await postTo(base, '/api/v1/pair/start', { commit: b64u(sha256(phone.pub)), name }, headers);
   assert.equal(r.status, 200);
-  const { pairId, serverPub } = await r.json();
+  const { pairId, serverPub, setup } = await r.json();
   const sPub = unb64u(serverPub);
   const { k, sas } = deriveKeys(sharedSecret(phone.ecdh, sPub), phone.pub, sPub);
-  r = await postTo(base, '/api/v1/pair/reveal', { pairId, pub: b64u(phone.pub) });
+  r = await postTo(base, '/api/v1/pair/reveal', { pairId, pub: b64u(phone.pub) }, headers);
   assert.equal(r.status, 200);
-  return { pairId, k, sas, ...phoneClient(base, pairId, k) };
+  return { pairId, k, sas, needSetup: setup === true, ...phoneClient(base, pairId, k) };
 }
 
 

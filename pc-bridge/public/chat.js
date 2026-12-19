@@ -50,6 +50,8 @@ function shortTime(ts) {
 const isOut = (m) => m.type !== 'in';
 const newestFirst = (a, b) => (b.at - a.at) || (Number(b.mid) - Number(a.mid)) || 0;
 const STATE_TEXT = { queued: 'в очереди', delivered: 'отправляется…', done: 'отправлено' };
+/** Итог команды «подтвердите на телефоне»: телефон принял её, но выполнит только после подтверждения человеком. */
+const needsConfirm = (c) => !!c.result && c.result.needsConfirm === true;
 const TYPE_TEXT = { send: 'Отправка SMS', read: 'Отметка «прочитано»', delete: 'Удаление', call: 'Звонок', resync: 'Обновление переписки' };
 
 export class Messenger {
@@ -314,6 +316,7 @@ export class Messenger {
       p.state = c.state;
       p.error = c.error || null;
       if (c.result && typeof c.result.mid === 'string') p.mid = c.result.mid;
+      p.confirm = c.state === 'done' && needsConfirm(c);
       if (c.state === 'done') p.doneAt = Date.now();
       this.renderMain('keep');
       if (c.state === 'done') setTimeout(() => this.renderMain('keep'), DONE_KEEP_MS + 500);
@@ -325,6 +328,9 @@ export class Messenger {
       this.mine.delete(c.id);
     } else if (c.state === 'expired') {
       snack(`${TYPE_TEXT[type] || 'Команда'}: телефон не забрал её вовремя`);
+      this.mine.delete(c.id);
+    } else if (c.state === 'done' && needsConfirm(c)) {
+      snack(`${TYPE_TEXT[type] || 'Команда'}: подтвердите на телефоне`);
       this.mine.delete(c.id);
     } else if (c.state === 'done') {
       if (type === 'call') snack('Телефон набирает номер');
@@ -391,7 +397,8 @@ export class Messenger {
       this.el.classList.remove('show-thread');
       const resync = h('button', { class: 'btn tonal', type: 'button' }, 'Запросить переписку с телефона');
       resync.addEventListener('click', () => {
-        for (const d of this.host.devices) this.command(d.id, 'resync', {});
+        // Сессия не от владельца управляет только своим телефоном (scope).
+        for (const d of this.host.devices) if (!this.host.scope || d.id === this.host.scope) this.command(d.id, 'resync', {});
       });
       this.mainEl.replaceChildren(this.noMirror()
         ? h('div', { class: 'chat-empty' },
@@ -537,7 +544,7 @@ export class Messenger {
       const why = p.state === 'expired' ? 'телефон не забрал команду вовремя' : (p.error || 'ошибка');
       meta.append(h('span', { class: 'b-state failed', text: 'не отправлено: ' + why }));
     } else {
-      meta.append(h('span', { class: 'b-state', text: STATE_TEXT[p.state] || p.state }));
+      meta.append(h('span', { class: 'b-state', text: p.confirm ? 'подтвердите на телефоне' : (STATE_TEXT[p.state] || p.state) }));
     }
     if (this.host.devices.length > 1 && p.device !== this.cur.device) meta.append(this.host.devChip({ device: p.device }));
     const box = h('div', { class: 'bubble out pending g-first g-last' + (failed ? ' failed' : '') }, h('div', { class: 'b-text', text: p.text }), meta);

@@ -69,6 +69,22 @@ class PcTest {
         assertEquals("012 345", PcCrypto.sasPretty("012345"))
     }
 
+    /** Ключ связи хранится зашифрованным (на телефоне — ключом из Android Keystore; здесь — обычным ключом AES). */
+    @Test fun wrapKey() {
+        val wrapKey = javax.crypto.spec.SecretKeySpec(ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }, "AES")
+        val k = ByteArray(32) { it.toByte() }
+        val a = PcCrypto.wrap(wrapKey, k); val b = PcCrypto.wrap(wrapKey, k)
+        assertNotEquals("каждый раз новый IV", a, b)
+        assertFalse("открытого ключа в записи нет", a.contains(PcCrypto.b64(k)))
+        assertArrayEquals(k, PcCrypto.unwrap(wrapKey, a))
+        val other = javax.crypto.spec.SecretKeySpec(ByteArray(32), "AES")
+        assertThrows(Exception::class.java) { PcCrypto.unwrap(other, a) }
+        val (iv, ct) = a.split('.')
+        val bad = ct.toCharArray().also { it[0] = if (it[0] == 'A') 'B' else 'A' }.concatToString()
+        assertThrows(Exception::class.java) { PcCrypto.unwrap(wrapKey, "$iv.$bad") }
+        assertThrows(Exception::class.java) { PcCrypto.unwrap(wrapKey, "мусор") }
+    }
+
     /** Совместимость с сервером pc-bridge: вектор, посчитанный его кодом (Node.js crypto). */
     @Test fun serverVector() {
         // Сервер лежит в этом же проекте: sms/pc-bridge (тесты Gradle запускаются из sms/app).

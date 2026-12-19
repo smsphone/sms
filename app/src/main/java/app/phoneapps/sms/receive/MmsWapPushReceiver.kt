@@ -12,18 +12,24 @@ import kotlinx.coroutines.launch
  * MMS в первой версии не загружаются. Чтобы сообщение не потерялось молча (требование ТЗ),
  * показываем уведомление с объяснением — только на само извещение о новом MMS (m-notification-ind),
  * не на отчёты о доставке и прочтении. Касание открывает диалог с отправителем.
+ * Отправитель проверяется так же, как у SMS: реестр банков, похожие на банк имена, «всё от отправителя — в спам».
  */
 class MmsWapPushReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        // Не разобрали заголовок — лучше лишнее уведомление, чем молча потерянное MMS.
+        // Не разобрали заголовок — лучше лишнее уведомление, чем молча потерянное MMS. Но без отправителя:
+        // имя из неразобранного заголовка показывать нельзя.
         val head = intent.getByteArrayExtra("data")?.let(MmsPdu::parse) ?: MmsPdu.Head(MmsPdu.NOTIFICATION_IND, null)
         if (head.type != MmsPdu.NOTIFICATION_IND) return
         val ctx = context.applicationContext
         val pending = goAsync()
         Graph.scope.launch {
             try {
-                val thread = head.from?.let { a -> runCatching { Telephony.Threads.getOrCreateThreadId(ctx, a) }.getOrNull() } ?: -1L
-                Notifier.notifyMms(ctx, thread, head.from.orEmpty())
+                val s = Graph.settings.current()
+                val sender = head.from?.let { a -> runCatching { Graph.repo.identify(a) }.getOrNull() }
+                // Пользователь отправил всё от этого отправителя в спам — как у SMS, без уведомления (если не включено иное).
+                if (sender != null && sender.allSpam && !s.notifySpam) return@launch
+                val thread = sender?.let { runCatching { Telephony.Threads.getOrCreateThreadId(ctx, it.address) }.getOrNull() } ?: -1L
+                Notifier.notifyMms(ctx, thread, sender, s.bankBadges)
             } finally { pending.finish() }
         }
     }
@@ -63,7 +69,7 @@ object MmsPdu {
                     if (p < pdu.size && u(p) == 0x80) {
                         var q = p + 1
                         if (q < pdu.size && u(q) in 0x01..0x1E) q += 2                  // набор символов перед строкой
-                        from = text(q)?.first?.substringBefore("/TYPE=")?.trim()?.takeIf { it.isNotEmpty() }
+                        from = text(q)?.first?.substringBefore("/TYPE=")?.let(::plausibleSender)
                     }
                     break
                 }
@@ -71,5 +77,16 @@ object MmsPdu {
             }
         }
         return Head(type, from)
+    }
+
+    /**
+     * Адрес отправителя, который можно показать: 1–40 символов, без управляющих и невидимых символов
+     * (смена направления текста, нулевая ширина), иначе null — уведомление без отправителя.
+     */
+    fun plausibleSender(raw: String): String? {
+        val t = raw.trim()
+        if (t.isEmpty() || t.length > 40) return null
+        if (t.any { Character.isISOControl(it) || Character.getType(it) == Character.FORMAT.toInt() || it == '\uFFFD' }) return null
+        return t
     }
 }

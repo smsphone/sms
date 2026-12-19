@@ -41,6 +41,8 @@ Kotlin, Jetpack Compose, Material 3 и Material You. Android 10 и новее (m
 
 APK лежат в [релизах](https://github.com/smsphone/sms/releases), обновления приложение берёт оттуда само (Настройки → Обновления). Перед установкой оно сверяет размер и SHA-256 файла с `manifest.json` релиза, имя пакета, номер версии и сертификат подписи. Первое обновление Android попросит подтвердить, дальше на Android 12+ они ставятся без вопросов.
 
+Релизы подписаны одним ключом, SHA-256 сертификата: `0be385716977b7b667b2466b8aea6b704b9aefeea4b973c3116c9a675230797e`. Проверить скачанный APK: `apksigner verify --print-certs <файл>.apk` — в строке `certificate SHA-256 digest` должно быть это значение.
+
 ## Сборка
 
 Нужны JDK 17 и Android SDK (путь к SDK в `local.properties` или `ANDROID_HOME`).

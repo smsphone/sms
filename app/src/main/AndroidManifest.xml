@@ -115,6 +115,8 @@
             android:permission="app.phoneapps.calls.permission.NUMBER_INFO" />
         <service android:name=".pc.PcSendJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
         <service android:name=".pc.PcRemoteService" android:exported="false" android:foregroundServiceType="connectedDevice" />
+        <!-- Кнопки «Отправить» / «Позвонить» / «Отклонить» в запросе подтверждения команды с ПК: только свои PendingIntent. -->
+        <receiver android:name=".pc.RemoteConfirmReceiver" android:exported="false" />
         <receiver android:name=".pc.PcBootReceiver" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

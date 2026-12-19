@@ -9,6 +9,8 @@ import { Messenger } from './chat.js';
 const BASE_TITLE = document.title;
 const RING_MS = 60000;
 const PAGE = 100;
+const SCOPE_ONLY = 'Этот вход подтвердил не телефон-владелец: здесь можно управлять только тем телефоном, который его подтвердил.';
+const OWNER_SETTINGS = 'Удалять всё и менять срок хранения может только браузер, вход которого подтвердил телефон-владелец.';
 const OWNER_ONLY = 'Разрешать и отключать телефоны может телефон-владелец (подключённый первым) или браузер, вход которого он подтвердил.';
 
 const main = $('main');
@@ -348,6 +350,8 @@ class Feed {
     } catch (e) {
       if (e.status === 401) { this.sessionLost(); return null; }
       snack(e.code === 'rate' ? 'Слишком много команд — подождите минуту'
+        : e.code === 'queue_full' ? 'Телефон давно не забирает команды: в очереди уже слишком много'
+        : e.code === 'device' ? SCOPE_ONLY
         : e.status === 404 ? 'Телефон не найден — возможно, его отключили'
           : e.code === 'args' ? 'Неверные данные команды (номер до 40 символов, текст до 2000)'
             : 'Не удалось отправить команду на телефон');
@@ -524,7 +528,8 @@ class Feed {
       this.items.delete(id);
       this.render();
     } catch (e) {
-      if (e.status === 401) refresh(); else if (e.status === 404) { this.items.delete(id); this.render(); } else snack('Не удалось удалить');
+      if (e.status === 401) refresh(); else if (e.status === 404 && this.manage) { this.items.delete(id); this.render(); }
+      else snack(e.status === 404 ? SCOPE_ONLY : 'Не удалось удалить');
     }
   }
 
@@ -537,7 +542,7 @@ class Feed {
       this.render();
       snack('Все события удалены');
     } catch (e) {
-      if (e.status === 401) refresh(); else snack('Не удалось удалить');
+      if (e.status === 401) refresh(); else snack(e.code === 'owner' ? OWNER_SETTINGS : 'Не удалось удалить');
     }
   }
 
@@ -549,7 +554,7 @@ class Feed {
       const v = String(s.retentionDays);
       if (![...retention.options].some((o) => o.value === v)) retention.append(h('option', { value: v }, `${v} дн.`));
       retention.value = v;
-      retention.disabled = false;
+      retention.disabled = !this.manage;
     }).catch(() => snack('Не удалось загрузить настройки'));
     retention.addEventListener('change', async () => {
       try {
@@ -557,7 +562,7 @@ class Feed {
         snack('Сохранено');
         this.items.clear();
         this.loadFirst();
-      } catch { snack('Не удалось сохранить'); }
+      } catch (e) { snack(e.code === 'owner' ? OWNER_SETTINGS : 'Не удалось сохранить'); }
     });
 
     const sound = h('input', { type: 'checkbox', class: 'switch', role: 'switch' });
@@ -617,9 +622,11 @@ class Feed {
     }
   }
 
-  applyDevices({ devices, pending, manage }) {
+  applyDevices({ devices, pending, manage, scope }) {
     // manage — в ответе GET /devices и в SSE `devices`: после смены владельца кнопки появляются и прячутся сами.
     if (manage !== undefined) this.manage = manage;
+    // scope — id телефона, данными которого ограничена эта сессия (null — все телефоны).
+    if (scope !== undefined) this.scope = scope;
     this.devices = devices || [];
     this.devMap = new Map(this.devices.map((d) => [d.id, d]));
     const prevPending = new Set(this.pending.map((p) => p.pairId));

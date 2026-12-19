@@ -15,6 +15,9 @@ import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
+import android.content.pm.Signature
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -22,15 +25,22 @@ import androidx.core.app.NotificationManagerCompat
 import app.phoneapps.sms.BuildConfig
 import app.phoneapps.sms.Graph
 import app.phoneapps.sms.MainActivity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
@@ -55,7 +65,9 @@ data class UpdateState(
  * В релизе один APK и manifest.json: {"apps": {pkg: {versionCode, versionName, file, sha256, size}}}.
  *
  * Перед установкой проверяется: размер и SHA-256 файла из manifest.json, имя пакета, номер версии и то, что
- * APK подписан тем же ключом (SHA-256 сертификатов совпадают; нет сведений о подписи — отказ).
+ * APK подписан тем же ключом (SHA-256 сертификатов совпадают) или ключом, сменённым по правилам Android
+ * (в истории ключей APK есть наш нынешний ключ). Нет сведений о подписи — отказ.
+ * Размер ограничен: ответы GitHub и manifest.json — не больше 1 МБ, APK — не больше 150 МБ.
  * Android сам тоже не даст поставить обновление с другой подписью. После первого обновления приложение
  * становится своим установщиком, и на Android 12+ следующие ставятся без вопросов (USER_ACTION_NOT_REQUIRED).
  */
@@ -64,6 +76,10 @@ object Updater {
     private const val JOB_ID = 7302
     private const val CH = "updates"
     private const val NOTE_ID = 7400
+    /** Потолок для ответа GitHub и manifest.json. */
+    const val MAX_JSON = 1L shl 20
+    /** Потолок для APK, что бы ни было написано в manifest.json. */
+    const val MAX_APK = 150L shl 20
     const val ACTION_STATUS = BuildConfig.APPLICATION_ID + ".UPDATE_STATUS"
     const val LABEL = "Сообщения"
     const val NO_NETWORK = "Нет доступа к сети: включите для «Сообщений» разрешение «Сеть» (Настройки Android → Приложения → Сообщения → Разрешения)"
@@ -97,11 +113,27 @@ object Updater {
     private fun schedule() {
         val js = app.getSystemService(JobScheduler::class.java) ?: return
         if (!configured || !prefs.getBoolean("auto", true)) { js.cancel(JOB_ID); return }
-        runCatching { js.schedule(JobInfo.Builder(JOB_ID, ComponentName(app, UpdateJob::class.java))
+        val job = runCatching { JobInfo.Builder(JOB_ID, ComponentName(app, UpdateJob::class.java))
             .setPeriodic(12 * 3600_000L)
             .setRequiredNetworkType(if (prefs.getBoolean("wifi_only", true)) JobInfo.NETWORK_TYPE_UNMETERED else JobInfo.NETWORK_TYPE_ANY)
             .setPersisted(false)
-            .build()) }
+            .build() }.getOrNull() ?: return
+        // Задача уже стоит с теми же условиями — не трогаем, иначе каждый запуск приложения отодвигает проверку.
+        val cur = runCatching { js.getPendingJob(JOB_ID) }.getOrNull()
+        if (cur != null && sameJob(cur, job)) return
+        runCatching { js.schedule(job) }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun sameJob(a: JobInfo, b: JobInfo) = a.service == b.service && a.isPeriodic == b.isPeriodic &&
+        a.intervalMillis == b.intervalMillis && a.networkType == b.networkType && a.isPersisted == b.isPersisted
+
+    /** Сеть подходит под настройку «только Wi‑Fi»: при ней нужна сеть без лимита трафика. */
+    private fun networkAllowed(): Boolean {
+        if (!prefs.getBoolean("wifi_only", true)) return true
+        val cm = app.getSystemService(ConnectivityManager::class.java) ?: return false
+        return runCatching { cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true }
+            .getOrDefault(false)
     }
 
     fun canInstall(): Boolean = app.packageManager.canRequestPackageInstalls()
@@ -126,7 +158,22 @@ object Updater {
         throw IllegalStateException("слишком много перенаправлений")
     }
 
-    private fun HttpURLConnection.json(): JSONObject = try { JSONObject(inputStream.use { it.readBytes().decodeToString() }) } finally { disconnect() }
+    /** Читает поток целиком, но не больше max байт; больше — ошибка. */
+    fun readLimited(inp: InputStream, max: Long): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        while (true) {
+            val n = inp.read(buf); if (n < 0) break
+            out.write(buf, 0, n)
+            if (out.size() > max) throw IllegalStateException("ответ сервера слишком большой")
+        }
+        return out.toByteArray()
+    }
+
+    private fun HttpURLConnection.json(): JSONObject = try {
+        if (contentLengthLong > MAX_JSON) throw IllegalStateException("ответ сервера слишком большой")
+        JSONObject(inputStream.use { readLimited(it, MAX_JSON).decodeToString() })
+    } finally { disconnect() }
 
     /** Проверить, есть ли новая версия. */
     suspend fun check(): UpdateState = withContext(Dispatchers.IO) {
@@ -144,10 +191,13 @@ object Updater {
             val found = if (code <= mine) null else AppUpdate(code, a.getString("versionName"),
                 urls[a.getString("file")] ?: throw IllegalStateException("В релизе нет файла ${a.getString("file")}"),
                 a.getString("sha256").lowercase(), a.getLong("size"))
+            if (found != null && found.size !in 1..MAX_APK) throw IllegalStateException("обновление больше ${MAX_APK shr 20} МБ или без размера — не скачиваю")
             val now = System.currentTimeMillis()
             prefs.edit().putLong("last_check", now).apply()
             _state.value.copy(checking = false, lastCheck = now, available = found, release = rel.optString("tag_name"),
                 notes = rel.optString("body").takeIf { it.isNotBlank() }).also { _state.value = it }
+        } catch (e: CancellationException) {
+            _state.value = _state.value.copy(checking = false); throw e
         } catch (e: Exception) {
             Log.i(TAG, "check failed: " + e.javaClass.simpleName)
             _state.value.copy(checking = false, error = net(e)).also { _state.value = it }
@@ -176,50 +226,77 @@ object Updater {
     suspend fun background() {
         val s = check()
         val u = s.available ?: return
-        if (s.auto && canInstall()) install() else notifyAvailable(u)
+        if (s.auto && canInstall()) install(auto = true) else notifyAvailable(u)
     }
 
-    /** Скачать, проверить и поставить найденную версию. null — установка запущена (процесс завершится). */
-    suspend fun install(): String? = lock.withLock {
+    /**
+     * Скачать, проверить и поставить найденную версию. null — установка запущена (процесс завершится).
+     * auto — фоновая установка: качать, только если сеть подходит под настройку «только Wi‑Fi».
+     */
+    suspend fun install(auto: Boolean = false): String? = lock.withLock {
         val u = _state.value.available ?: return@withLock null
         _state.value = _state.value.copy(installing = "$LABEL ${u.versionName}: загрузка", error = null)
-        val err = withContext(Dispatchers.IO) { runCatching { installApk(u) }.getOrElse { net(it as Exception) } }
+        val err = try {
+            withContext(Dispatchers.IO) {
+                try { installApk(u, auto) } catch (e: CancellationException) { throw e } catch (e: Exception) { net(e) }
+            }
+        } catch (e: CancellationException) {
+            _state.value = _state.value.copy(installing = null); throw e
+        }
         _state.value = _state.value.copy(installing = null, error = err?.let { "$LABEL: $it" })
         err
     }
 
-    private fun installApk(u: AppUpdate): String? {
+    private suspend fun installApk(u: AppUpdate, auto: Boolean): String? {
+        if (u.size !in 1..MAX_APK) return "обновление больше ${MAX_APK shr 20} МБ — не скачиваю"
+        // Сеть могла смениться после запуска фоновой задачи: проверяем прямо перед загрузкой.
+        if (auto && !networkAllowed()) return "загрузка отложена до сети Wi‑Fi"
         val dir = File(app.noBackupFilesDir, "updates").apply { mkdirs() }
         dir.listFiles()?.forEach { it.delete() }
         val f = File(dir, "update.apk")
-        val md = MessageDigest.getInstance("SHA-256")
-        val c = get(u.url, "application/octet-stream")
         try {
-            c.inputStream.use { inp -> f.outputStream().use { out ->
-                val buf = ByteArray(64 * 1024); var total = 0L
-                while (true) { val n = inp.read(buf); if (n < 0) break; out.write(buf, 0, n); md.update(buf, 0, n); total += n
-                    if (total > u.size) throw IllegalStateException("файл больше заявленного") }
-            } }
-        } finally { c.disconnect() }
-        val sha = md.digest().joinToString("") { "%02x".format(it) }
-        if (sha != u.sha256 || f.length() != u.size) { f.delete(); return "файл повреждён (контрольная сумма не совпала)" }
-        verifyArchive(f, u)?.let { f.delete(); return it }
+            val md = MessageDigest.getInstance("SHA-256")
+            val c = get(u.url, "application/octet-stream")
+            try {
+                if (c.contentLengthLong > u.size) throw IllegalStateException("файл больше заявленного")
+                c.inputStream.use { inp -> f.outputStream().use { out ->
+                    val buf = ByteArray(64 * 1024); var total = 0L
+                    while (true) { val n = inp.read(buf); if (n < 0) break; out.write(buf, 0, n); md.update(buf, 0, n); total += n
+                        if (total > u.size) throw IllegalStateException("файл больше заявленного")
+                        currentCoroutineContext().ensureActive() }
+                } }
+            } finally { c.disconnect() }
+            val sha = md.digest().joinToString("") { "%02x".format(it) }
+            if (sha != u.sha256 || f.length() != u.size) return "файл повреждён (контрольная сумма не совпала)"
+            verifyArchive(f, u)?.let { return it }
+            currentCoroutineContext().ensureActive()
 
-        _state.value = _state.value.copy(installing = "$LABEL ${u.versionName}: установка")
-        val pi = app.packageManager.packageInstaller
-        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
-            setAppPackageName(app.packageName); setSize(f.length())
-            if (Build.VERSION.SDK_INT >= 31) setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+            _state.value = _state.value.copy(installing = "$LABEL ${u.versionName}: установка")
+            val pi = app.packageManager.packageInstaller
+            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+                setAppPackageName(app.packageName); setSize(f.length())
+                if (Build.VERSION.SDK_INT >= 31) setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+            }
+            var id = -1
+            try {
+                id = pi.createSession(params)
+                pi.openSession(id).use { s ->
+                    f.inputStream().use { inp -> s.openWrite("base.apk", 0, f.length()).use { out -> inp.copyTo(out); s.fsync(out) } }
+                    val intent = Intent(app, UpdateReceiver::class.java).setAction(ACTION_STATUS).putExtra("label", "$LABEL ${u.versionName}")
+                    val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+                    s.commit(PendingIntent.getBroadcast(app, id, intent, flags).intentSender)
+                }
+            } catch (e: Exception) {
+                // Сессия не дошла до установки — закрыть, чтобы не висела в системе.
+                if (id != -1) runCatching { pi.abandonSession(id) }
+                throw e
+            }
+            // Ставится свой же пакет: процесс завершится при установке, ждать нечего.
+            return null
+        } finally {
+            // Файл уже передан установщику или не подошёл: копия больше не нужна.
+            f.delete()
         }
-        val id = pi.createSession(params)
-        pi.openSession(id).use { s ->
-            f.inputStream().use { inp -> s.openWrite("base.apk", 0, f.length()).use { out -> inp.copyTo(out); s.fsync(out) } }
-            val intent = Intent(app, UpdateReceiver::class.java).setAction(ACTION_STATUS).putExtra("label", "$LABEL ${u.versionName}")
-            val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
-            s.commit(PendingIntent.getBroadcast(app, id, intent, flags).intentSender)
-        }
-        // Ставится свой же пакет: процесс завершится при установке, ждать нечего.
-        return null
     }
 
     /** APK тот, что заявлен, и подписан тем же ключом, что это приложение. */
@@ -230,15 +307,27 @@ object Updater {
         if (info.longVersionCode != u.versionCode) return "в файле другая версия"
         val mine = signers(pm.getPackageInfo(app.packageName, PackageManager.GET_SIGNING_CERTIFICATES))
         val theirs = signers(info)
-        return if (sameSigners(mine, theirs)) null else "файл подписан чужим ключом — установка отменена"
+        // История ключей есть только у APK с одним ключом; при нескольких ключах Android её не отдаёт.
+        val history = info.signingInfo?.takeIf { !it.hasMultipleSigners() }?.signingCertificateHistory?.let { hashes(it) }
+        return if (signerAccepted(mine, theirs, history)) null else "файл подписан чужим ключом — установка отменена"
     }
 
     /** SHA-256 сертификатов подписи (hex); null — сведений о подписи нет. */
-    private fun signers(p: PackageInfo): Set<String>? = p.signingInfo?.apkContentsSigners
-        ?.map { s -> MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) } }?.toSet()
+    private fun signers(p: PackageInfo): Set<String>? = p.signingInfo?.apkContentsSigners?.let { hashes(it) }
+
+    private fun hashes(a: Array<Signature>): Set<String> =
+        a.map { s -> MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) } }.toSet()
 
     /** Подписи совпадают. Нет сведений или пусто с любой стороны — отказ. */
     fun sameSigners(mine: Set<String>?, theirs: Set<String>?): Boolean = !mine.isNullOrEmpty() && !theirs.isNullOrEmpty() && mine == theirs
+
+    /**
+     * Подпись подходит: тот же ключ или ключ сменён по правилам Android — у файла ровно один ключ,
+     * у приложения тоже один, и он есть в истории ключей файла. Несколько ключей или чужой ключ — отказ.
+     */
+    fun signerAccepted(mine: Set<String>?, theirs: Set<String>?, history: Set<String>?): Boolean =
+        sameSigners(mine, theirs) || (mine != null && mine.size == 1 && theirs != null && theirs.size == 1 &&
+            history != null && history.containsAll(mine))
 
     /** Результат установки от PackageInstaller. */
     internal fun onStatus(ctx: Context, i: Intent) {
@@ -286,9 +375,19 @@ class UpdateReceiver : BroadcastReceiver() {
 }
 
 class UpdateJob : JobService() {
+    @Volatile private var job: Job? = null
+
     override fun onStartJob(params: JobParameters): Boolean {
-        Graph.scope.launch { runCatching { Updater.background() }; jobFinished(params, false) }
+        job = Graph.scope.launch {
+            try { Updater.background() } catch (e: CancellationException) { throw e } catch (e: Throwable) { Log.i("Updater", "job failed: " + e.javaClass.simpleName) }
+            if (isActive) jobFinished(params, false)
+        }
         return true
     }
-    override fun onStopJob(params: JobParameters) = false
+
+    /** Система сняла задачу (например, пропал Wi‑Fi): остановить загрузку, повторить позже. */
+    override fun onStopJob(params: JobParameters): Boolean {
+        job?.cancel(); job = null
+        return true
+    }
 }

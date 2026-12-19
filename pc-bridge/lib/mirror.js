@@ -9,6 +9,11 @@ const TYPES = new Set(['in', 'out', 'outbox', 'failed', 'queued']);
 const TAGS = new Set(['bank', 'code', 'spam', 'personal', 'service']);
 export const SYNC_BATCH_MAX = 500;
 export const SEARCH_MAX = 100;
+/** Предел зеркала одного телефона: сообщений и байт (JSON). Сверх него новые сообщения не сохраняются. */
+export const MIRROR_MAX_MSGS = 50000;
+export const MIRROR_MAX_BYTES = 64 * 1024 * 1024;
+
+const sizeOf = (m) => Buffer.byteLength(JSON.stringify(m));
 
 function str(v, max) {
   if (typeof v !== 'string') return null;
@@ -51,8 +56,11 @@ function newestFirst(a, b) {
 }
 
 export class Mirror {
-  constructor(file) {
+  constructor(file, { maxMsgs = MIRROR_MAX_MSGS, maxBytes = MIRROR_MAX_BYTES } = {}) {
     this.file = file;
+    this.maxMsgs = maxMsgs;
+    this.maxBytes = maxBytes;
+    this.bytes = 0; // сумма размеров сообщений в JSON
     this.msgs = new Map(); // mid → Msg
     this.threads = new Map(); // thread → Set(mid)
     this.summaries = new Map(); // thread → сводка (кэш)
@@ -95,6 +103,7 @@ export class Mirror {
   }
 
   destroy() {
+    this.bytes = 0;
     this.msgs.clear();
     this.threads.clear();
     this.summaries.clear();
@@ -105,6 +114,7 @@ export class Mirror {
   put(m) {
     const touched = [m.thread];
     const old = this.msgs.get(m.mid);
+    this.bytes += sizeOf(m) - (old ? sizeOf(old) : 0);
     if (old && old.thread !== m.thread) {
       this.threads.get(old.thread)?.delete(m.mid);
       if (this.threads.get(old.thread)?.size === 0) this.threads.delete(old.thread);
@@ -120,6 +130,7 @@ export class Mirror {
   del(mid) {
     const old = this.msgs.get(mid);
     if (!old) return null;
+    this.bytes -= sizeOf(old);
     this.msgs.delete(mid);
     const set = this.threads.get(old.thread);
     set?.delete(mid);
@@ -128,11 +139,16 @@ export class Mirror {
     return old.thread;
   }
 
-  /** Пачка с телефона. Возвращает {stored, threads: [изменённые диалоги]}. */
+  /**
+   * Пачка с телефона. Возвращает {stored, threads: [изменённые диалоги], full}. full — часть сообщений не сохранена:
+   * зеркало упёрлось в предел (MIRROR_MAX_MSGS сообщений или MIRROR_MAX_BYTES байт).
+   */
   apply({ reset, messages, deleted }) {
     const changed = new Set();
+    let full = false;
     if (reset) {
       for (const t of this.threads.keys()) changed.add(t);
+      this.bytes = 0;
       this.msgs.clear();
       this.threads.clear();
       this.summaries.clear();
@@ -143,6 +159,9 @@ export class Mirror {
     for (const raw of messages) {
       const m = normalizeMsg(raw);
       if (!m) continue;
+      const old = this.msgs.get(m.mid);
+      const grow = sizeOf(m) - (old ? sizeOf(old) : 0);
+      if ((!old && this.msgs.size >= this.maxMsgs) || (grow > 0 && this.bytes + grow > this.maxBytes)) { full = true; continue; }
       for (const t of this.put(m)) changed.add(t);
       lines.push(JSON.stringify({ m }) + '\n');
       stored++;
@@ -159,7 +178,7 @@ export class Mirror {
       this.lines += lines.length;
     }
     if (this.needsCompaction()) this.rewrite();
-    return { stored, threads: [...changed] };
+    return { stored, threads: [...changed], full };
   }
 
   /** Сводка диалога: последнее сообщение, имя, число непрочитанных, метка. */

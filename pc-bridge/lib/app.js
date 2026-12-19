@@ -13,8 +13,8 @@ import {
 import { Store, normalizeEvent, SESSION_TTL } from './store.js';
 import { Mirror, SYNC_BATCH_MAX, SEARCH_MAX } from './mirror.js';
 import { logoServer } from './logos.js';
-import { CommandQueue, validateCommand, commandView, phoneView } from './commands.js';
-import { SetupCode } from './setup.js';
+import { CommandQueue, validateCommand, commandView, phoneView, MAX_OPEN } from './commands.js';
+import { SetupCode, ipKey } from './setup.js';
 import {
   baseHeaders, sendJson, sendError, readJson, HttpError, clientIp, isHttps, isDirectLocal, fromLoopback, hostName, hostAllowed,
   RateLimiter, parseCookies, loadStatic, httpsRequiredPage, BODY_LIMIT, SMALL_BODY,
@@ -27,6 +27,9 @@ const HOUR = 60 * MIN;
 const PAIR_TTL = 10 * MIN;
 const LOGIN_TTL = 5 * MIN;
 const MAX_PENDING = 3;
+/** pair/start в минуту: с одного адреса (IPv6 — с одной сети /64) и со всех вместе. */
+const PAIR_START_PER_IP = 10;
+const PAIR_START_ALL = 20;
 const MAX_LOGINS = 50;
 const MAX_STREAMS = 32;
 const CLOCK_SKEW = 600000;
@@ -39,6 +42,8 @@ const TICK_MS = 5000;
 /** Большое тело: пауза между порциями данных дольше этого — обрыв (408), слот освобождается. */
 const BODY_IDLE_MS = 10000;
 const COOKIE = 'pb_session';
+/** По HTTPS — cookie с приставкой __Host-: только Secure, Path=/ и без Domain, соседний поддомен её не подменит. */
+const COOKIE_HTTPS = '__Host-pb_session';
 const PREFIX = '/api/v1/';
 /** Заголовки телефона: его id и подпись запроса (HMAC от ключа телефона) — до чтения тела больше 8 КБ. */
 const DEVICE_HEADER = 'x-phonepc-device';
@@ -111,7 +116,8 @@ export function createApp({
   const pending = new Map();
   const logins = new Map(); // sid → {sid, code, expires, approved, waiters:Set, timer}
   const streams = new Set(); // {res, hash}
-  const limitPairStart = new RateLimiter(10, MIN);
+  const limitPairStart = new RateLimiter(PAIR_START_PER_IP, MIN);
+  const limitPairStartAll = new RateLimiter(PAIR_START_ALL, MIN);
   const limitLoginStart = new RateLimiter(10, MIN);
   const limitCommands = new RateLimiter(30, MIN); // на сессию
 
@@ -140,6 +146,7 @@ export function createApp({
   for (const d of store.devices) { mirrorOf(d.id); queueOf(d.id); }
 
   const bigInFlight = new Set(); // телефоны, чьё большое тело сейчас читается
+  const fullMirrors = new Set(); // телефоны, о заполненном зеркале которых уже написали в журнал
 
   const deviceById = (id) => (typeof id === 'string' ? store.devices.find((d) => d.id === id) : null);
 
@@ -149,8 +156,10 @@ export function createApp({
   const proxied = (req) => trustProxy === 'loopback' && loopback(req);
   const ip = (req) => clientIp(req, proxied);
 
+  const cookieName = (req) => (isHttps(req, proxied) ? COOKIE_HTTPS : COOKIE);
+
   function sessionHash(req) {
-    const token = parseCookies(req.headers.cookie)[COOKIE];
+    const token = parseCookies(req.headers.cookie)[cookieName(req)];
     if (!token || token.length > 100) return null;
     const hash = sha256hex(token);
     if (!store.hasSession(hash)) return null;
@@ -158,10 +167,10 @@ export function createApp({
     return hash;
   }
 
-  /** Cookie сессии; Secure — всегда, когда запрос пришёл по HTTPS. */
-  function cookie(req, value, maxAge) {
-    const secure = isHttps(req, proxied) ? '; Secure' : '';
-    return `${COOKIE}=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${secure}`;
+  /** Cookie сессии. По HTTPS — __Host-pb_session с Secure, по HTTP (эта машина, BROWSER_HTTP=allow) — pb_session. */
+  function cookie(req, value, maxAge, name = cookieName(req)) {
+    const secure = name === COOKIE_HTTPS || isHttps(req, proxied) ? '; Secure' : '';
+    return `${name}=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${secure}`;
   }
 
   /** by — id телефона, который подтвердил вход: от него зависят права сессии (см. sessionManages). */
@@ -245,9 +254,10 @@ export function createApp({
 
   // ---------- SSE ----------
 
-  function broadcast(type, data) {
+  /** Событие SSE всем браузерам; device — событие этого телефона: только сессиям, которым он виден (см. sessionScope). */
+  function broadcast(type, data, device) {
     const chunk = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
-    for (const s of streams) s.res.write(chunk);
+    for (const s of streams) if (!device || inScope(sessionScope(s.hash), device)) s.res.write(chunk);
   }
 
   function closeStreams(filter = () => true) {
@@ -277,6 +287,14 @@ export function createApp({
    * телефон-владелец. Сессия от другого телефона получает его права, а не больше: иначе обход S5.
    */
   const sessionManages = (hash) => isOwner(deviceById(store.session(hash)?.by));
+  /**
+   * Чьи данные видит сессия: null — всех телефонов (вход подтвердил владелец), иначе id телефона, подтвердившего вход
+   * ('' — ничьи). Такая сессия читает ленту, переписку и поиск только этого телефона и шлёт команды только ему.
+   */
+  const sessionScope = (hash) => (sessionManages(hash) ? null : (store.session(hash)?.by || ''));
+  const inScope = (scope, device) => scope === null || (!!scope && device === scope);
+  /** События сервера (смена владельца) видны всем; события телефона — по sessionScope. */
+  const eventVisible = (scope) => (ev) => ev.kind === 'server' || inScope(scope, ev.device);
   const deviceView = (d) => ({ id: d.id, name: d.name, pairedAt: d.pairedAt, lastSeen: d.lastSeen || null, color: d.color, owner: isOwner(d) });
   const pendingView = (x) => ({ pairId: x.pairId, name: x.name, sas: x.sas, at: x.at, phoneConfirmed: !!x.phoneConfirmed });
 
@@ -290,10 +308,14 @@ export function createApp({
     return { devices: store.devices.map(deviceView), pending: revealedPending().map(pendingView) };
   }
 
+  /** Для браузера с сессией: имя и время подключения владельца. Без сессии отдаём только paired и authed. */
   function publicState() {
     const first = store.devices[0];
     return { paired: !!first, deviceName: first ? first.name : null, pairedAt: first ? first.pairedAt : null };
   }
+
+  /** Ответ GET /devices и SSE devices для этой сессии: manage и scope (см. sessionScope). */
+  const sessionDevicesView = (hash, view = devicesView()) => ({ ...view, manage: sessionManages(hash), scope: sessionScope(hash) });
 
   /**
    * SSE `state` (общий) и `devices` (свой каждому браузеру: с `manage` его сессии) — при любом изменении
@@ -302,7 +324,7 @@ export function createApp({
   function broadcastState() {
     const view = devicesView();
     broadcast('state', { ...publicState(), ...view });
-    for (const st of streams) st.res.write(`event: devices\ndata: ${JSON.stringify({ ...view, manage: sessionManages(st.hash) })}\n\n`);
+    for (const st of streams) st.res.write(`event: devices\ndata: ${JSON.stringify(sessionDevicesView(st.hash, view))}\n\n`);
   }
 
   // ---------- подключение ----------
@@ -312,32 +334,47 @@ export function createApp({
   }
 
   /**
+   * Место для новой заявки (не больше MAX_PENDING). Раскрытые заявки (с кодом сверки) не вытесняются: их, может быть,
+   * сейчас сверяет человек. Вытесняется нераскрытая или заявка с того же адреса (телефон начал заново); иначе — false.
+   */
+  function makeRoom(key) {
+    if (pending.size < MAX_PENDING) return true;
+    const list = [...pending.values()];
+    const victim = list.find((x) => !x.sas) || list.find((x) => x.ipKey === key);
+    if (!victim) return false;
+    pending.delete(victim.pairId);
+    if (victim.sas) broadcastState();
+    return true;
+  }
+
+  /**
    * Шаг 1: телефон присылает только хэш своего ключа (commit), сервер отвечает своим открытым ключом.
-   * Пока телефонов нет, нужен ещё код настройки (setup) из журнала сервера: иначе сервер займёт любой в сети.
+   * Код настройки первого телефона здесь не передаётся (запрос открытый): он идёт в зашифрованном pair/confirm.
    */
   async function pairStart(req, res) {
     sameSiteJson(req);
     const body = await readJson(req, SMALL_BODY);
+    // Старое приложение слало код настройки открытым текстом здесь: такой запрос не принимаем, код в сеть не уходит дальше.
+    if (body.setup !== undefined) return sendError(res, 426, 'update_app');
     const commit = unb64u(body.commit);
     if (!commit || commit.length !== 32) return sendError(res, 400, 'commit');
-    if (!limitPairStart.allow(ip(req))) return sendError(res, 429, 'rate');
+    const from = ip(req);
+    const key = ipKey(from);
+    if (!limitPairStart.allow(key) || !limitPairStartAll.allow('all')) return sendError(res, 429, 'rate');
     const first = !store.devices.length;
     if (first) {
       setup.ensure();
-      if (!setupAllowed(ip(req))) return sendError(res, 403, 'setup_from');
-      const from = ip(req);
-      const r = setup.check(body.setup, from, { exempt: loopbackIp(from) || (setupFrom.length > 0 && setupAllowed(from)) });
-      if (r === 'rate') return sendError(res, 429, 'rate');
-      if (r !== 'ok') return sendError(res, 403, r === 'missing' ? 'setup_required' : 'setup_wrong');
+      if (!setupAllowed(from)) return sendError(res, 403, 'setup_from');
     }
     prunePending();
+    if (!makeRoom(key)) return sendError(res, 429, 'pending');
     const server = newKeyPair();
     const pairId = randomToken(16);
     pending.set(pairId, {
-      pairId, name: cleanName(body.name), commit, server, at: Date.now(), k: null, sas: null, phoneConfirmed: false, approved: false, setupOk: first,
+      pairId, name: cleanName(body.name), commit, server, at: Date.now(), k: null, sas: null, phoneConfirmed: false, approved: false, first, ipKey: key,
     });
-    while (pending.size > MAX_PENDING) pending.delete(pending.keys().next().value);
-    sendJson(res, 200, { pairId, serverPub: b64u(server.pub) });
+    // setup: true — сервер свободен, в pair/confirm нужен код настройки.
+    sendJson(res, 200, { pairId, serverPub: b64u(server.pub), ...(first ? { setup: true } : {}) });
   }
 
   /** Шаг 2: телефон раскрывает ключ. Только теперь сервер считает K и код сверки, и заявка становится видна. */
@@ -389,8 +426,21 @@ export function createApp({
     if (!msg) return;
     if (typeof msg.name === 'string' && msg.name.trim()) p.name = cleanName(msg.name, p.name);
     if (!store.devices.length) {
-      // Первый телефон занимает сервер (только с верным кодом настройки); остальные заявки сбрасываем.
-      if (!p.setupOk) return sendError(res, 410, 'expired');
+      // Первый телефон занимает сервер только с верным кодом настройки: он приходит здесь, внутри конверта,
+      // поэтому подслушавший подключение кода не узнает и заявку без него не займёт. Остальные заявки сбрасываем.
+      if (!p.first) return sendError(res, 410, 'expired');
+      const from = ip(req);
+      const r = setupAllowed(from)
+        ? setup.check(msg.setup, from, { exempt: loopbackIp(from) || (setupFrom.length > 0 && setupAllowed(from)) })
+        : 'from';
+      if (r !== 'ok') {
+        // Неверный или пустой код — заявка сгорает: перебирать коды на одной заявке нельзя.
+        pending.delete(p.pairId);
+        broadcastState();
+        if (r === 'rate') return sendError(res, 429, 'rate');
+        if (r === 'from') return sendError(res, 403, 'setup_from');
+        return sendError(res, 403, r === 'missing' ? 'setup_required' : 'setup_wrong');
+      }
       pending.clear();
       const dev = completePairing(p);
       return sendSealed(res, p.k, route, body.n, { ok: true, deviceId: dev.id });
@@ -502,7 +552,7 @@ export function createApp({
   // ---------- команды ----------
 
   function commandEvent(c) {
-    broadcast('command', { id: c.id, device: c.device, type: c.type, state: c.state, ...(c.error ? { error: c.error } : {}), ...(c.result ? { result: c.result } : {}) });
+    broadcast('command', { id: c.id, device: c.device, type: c.type, state: c.state, ...(c.error ? { error: c.error } : {}), ...(c.result ? { result: c.result } : {}) }, c.device);
   }
 
   /** Отдать ожидающему wait этого телефона команды из очереди. */
@@ -563,32 +613,35 @@ export function createApp({
       const cutoff = days ? Date.now() - days * 86400000 : -Infinity;
       const fresh = [];
       let accepted = 0;
+      const latest = Date.now() + CLOCK_SKEW; // событие «из будущего» не должно навсегда висеть вверху ленты
       for (const raw of msg.events) {
         const ev = normalizeEvent(raw);
         if (!ev) continue;
         accepted++;
+        if (ev.at > latest) ev.at = latest;
         ev.device = dev.id;
         ev.deviceName = dev.name;
         if (ev.at >= cutoff) fresh.push(ev); // слишком старое считаем принятым, но не храним
       }
       const added = store.addEvents(fresh);
-      for (const ev of added.sort((a, b) => a.at - b.at)) broadcast('event', ev);
+      for (const ev of added.sort((a, b) => a.at - b.at)) broadcast('event', ev, ev.device);
       return { ok: true, accepted };
     },
 
     approve(msg, dev) {
-      const code = typeof msg.code === 'string' ? msg.code.replace(/\s+/g, '') : '';
-      const now = Date.now();
-      let found = null;
-      for (const l of logins.values()) {
-        // Проходим все заявки без раннего выхода.
-        if (safeEqual(code, l.code) && l.expires > now && !l.approved) found = l;
-      }
-      if (!found || !/^\d{6}$/.test(code)) return { ok: false, error: 'code' };
+      const found = findLogin(msg.code);
+      if (!found) return { ok: false, error: 'code' };
       found.approved = true;
       found.by = dev.id; // права будущей сессии — как у этого телефона
       wake(found);
       return { ok: true };
+    },
+
+    /** Что за браузер просит войти с этим кодом: краткое описание и адрес (телефон показывает их перед подтверждением). */
+    'approve/preview'(msg) {
+      const found = findLogin(msg.code);
+      if (!found) return { ok: false, error: 'code' };
+      return { ok: true, ua: found.ua, ip: found.ip, at: found.created };
     },
 
     sessions() {
@@ -620,9 +673,13 @@ export function createApp({
       const deleted = msg.deleted === undefined ? [] : msg.deleted;
       if (!Array.isArray(messages) || !Array.isArray(deleted)) return { httpError: 'bad_request', status: 400 };
       if (messages.length > SYNC_BATCH_MAX || deleted.length > 10000) return { httpError: 'too_many', status: 400 };
-      const { stored, threads } = mirrorOf(dev.id).apply({ reset: msg.reset === true, messages, deleted });
-      broadcast('sync', { device: dev.id, threads, ...(msg.reset === true ? { reset: true } : {}), ...(msg.done === true ? { done: true } : {}) });
-      return { ok: true, stored };
+      const { stored, threads, full } = mirrorOf(dev.id).apply({ reset: msg.reset === true, messages, deleted });
+      if (full && !fullMirrors.has(dev.id)) {
+        fullMirrors.add(dev.id);
+        log(`pc-bridge: копия переписки телефона «${dev.name}» достигла предела — новые сообщения в неё не сохраняются`);
+      }
+      broadcast('sync', { device: dev.id, threads, ...(msg.reset === true ? { reset: true } : {}), ...(msg.done === true ? { done: true } : {}) }, dev.id);
+      return { ok: true, stored, ...(full ? { full: true } : {}) };
     },
 
     async 'commands/wait'(msg, dev, res) {
@@ -665,6 +722,17 @@ export function createApp({
 
   // ---------- вход браузера ----------
 
+  /** Действующая заявка на вход с этим кодом (6 цифр) или null. Проходим все заявки без раннего выхода. */
+  function findLogin(value) {
+    const code = typeof value === 'string' ? value.replace(/\s+/g, '') : '';
+    const now = Date.now();
+    let found = null;
+    for (const l of logins.values()) {
+      if (safeEqual(code, l.code) && l.expires > now && !l.approved) found = l;
+    }
+    return found && /^\d{6}$/.test(code) ? found : null;
+  }
+
   function wake(login) {
     for (const w of [...login.waiters]) w();
   }
@@ -691,7 +759,8 @@ export function createApp({
     do { code = randomCode6(); } while (active.has(code));
     const sid = randomToken(16);
     const expires = Date.now() + LOGIN_TTL;
-    const login = { sid, code, expires, approved: false, waiters: new Set() };
+    // Описание браузера и его адрес — их увидит телефон перед подтверждением входа.
+    const login = { sid, code, expires, created: Date.now(), ua: uaSummary(req.headers['user-agent']), ip: ip(req), approved: false, waiters: new Set() };
     login.timer = setTimeout(() => expireLogin(login), LOGIN_TTL);
     login.timer.unref();
     logins.set(sid, login);
@@ -741,9 +810,13 @@ export function createApp({
     const body = await readJson(req, BODY_LIMIT);
     if (!limitCommands.allow(hash)) return sendError(res, 429, 'rate');
     if (!deviceById(body.device)) return sendError(res, 404, 'not_found');
+    // Сессия не от владельца шлёт команды только телефону, который подтвердил её вход.
+    if (!inScope(sessionScope(hash), body.device)) return sendError(res, 403, 'device');
     const v = validateCommand(body);
     if (v.error) return sendError(res, 400, v.error);
-    const c = queueOf(body.device).add(randomToken(16), body.type, v.args);
+    const q = queueOf(body.device);
+    if (q.openCount() >= MAX_OPEN) return sendError(res, 429, 'queue_full');
+    const c = q.add(randomToken(16), body.type, v.args);
     commandEvent(c);
     wakeWaiter(body.device);
     sendJson(res, 200, { id: c.id, state: c.state });
@@ -751,13 +824,14 @@ export function createApp({
 
   /** GET /api/v1/threads/<device>/<thread>?before=&limit= */
   function threadMessages(req, res, url, name) {
-    requireSession(req);
+    const hash = requireSession(req);
     const parts = name.split('/');
     if (parts.length !== 3) return sendError(res, 404, 'not_found');
     let dev;
     try { dev = decodeURIComponent(parts[1]); } catch { return sendError(res, 400, 'bad_request'); }
     const thread = Number(parts[2]);
     if (!deviceById(dev)) return sendError(res, 404, 'not_found');
+    if (!inScope(sessionScope(hash), dev)) return sendError(res, 403, 'device');
     if (!Number.isSafeInteger(thread)) return sendError(res, 400, 'bad_request');
     const b = url.searchParams.get('before');
     const before = b !== null && b !== '' && Number.isFinite(Number(b)) ? Number(b) : null;
@@ -774,7 +848,7 @@ export function createApp({
     }
     browserGuard(req);
     const hash = requireSession(req);
-    if (name === 'devices') return sendJson(res, 200, { ...devicesView(), manage: sessionManages(hash) });
+    if (name === 'devices') return sendJson(res, 200, sessionDevicesView(hash));
     if (!sessionManages(hash)) return sendError(res, 403, 'owner');
     const r = name === 'devices/approve' ? approvePending(body.pairId) : rejectPending(body.pairId);
     if (r.error) return sendError(res, r.status, r.error);
@@ -784,12 +858,12 @@ export function createApp({
   // ---------- лента ----------
 
   function listEvents(req, res, url) {
-    requireSession(req);
+    const hash = requireSession(req);
     const b = url.searchParams.get('before');
     const before = b !== null && b !== '' && Number.isFinite(Number(b)) ? Number(b) : null;
     const l = Number(url.searchParams.get('limit') || 50);
     const limit = Number.isInteger(l) ? Math.min(Math.max(l, 1), 200) : 50;
-    const list = store.listEvents(before, limit + 1);
+    const list = store.listEvents(before, limit + 1, eventVisible(sessionScope(hash)));
     sendJson(res, 200, { events: list.slice(0, limit), more: list.length > limit });
   }
 
@@ -838,6 +912,7 @@ export function createApp({
         case 'pair/confirm': return pairConfirm(req, res, p);
         case 'hello':
         case 'approve':
+        case 'approve/preview':
         case 'sessions':
         case 'sessions/revoke':
         case 'unpair':
@@ -876,11 +951,13 @@ export function createApp({
             store.removeSession(hash);
             closeStreams((s) => s.hash === hash);
           }
-          return sendJson(res, 200, { ok: true }, { 'Set-Cookie': cookie(req, '', 0) });
+          // По HTTPS стираем и старую cookie без приставки (её ставили прежние версии).
+          const clear = isHttps(req, proxied) ? [cookie(req, '', 0, COOKIE_HTTPS), cookie(req, '', 0, COOKIE)] : cookie(req, '', 0);
+          return sendJson(res, 200, { ok: true }, { 'Set-Cookie': clear });
         }
         case 'settings': {
           browserGuard(req);
-          requireSession(req);
+          if (!sessionManages(requireSession(req))) return sendError(res, 403, 'owner');
           const body = await readJson(req, SMALL_BODY);
           const d = body.retentionDays;
           if (!Number.isInteger(d) || d < 0 || d > 3650) return sendError(res, 400, 'value');
@@ -892,37 +969,41 @@ export function createApp({
       switch (name) {
         case 'state': {
           requireBrowserTransport(req);
-          const st = { ...publicState(), authed: !!sessionHash(req) };
+          // Без сессии — только «подключён ли телефон» и «вошёл ли браузер»: имя телефона и время подключения не отдаём.
+          const authed = !!sessionHash(req);
+          const st = authed ? { ...publicState(), authed } : { paired: store.devices.length > 0, authed };
           // Без сессии заявки видны только пока сервер свободен (первый телефон).
           if (!store.devices.length) st.pending = revealedPending().map(({ pairId, name: n, sas, at }) => ({ pairId, name: n, sas, at }));
           return sendJson(res, 200, st);
         }
         case 'devices': {
           const hash = requireSession(req);
-          return sendJson(res, 200, { ...devicesView(), manage: sessionManages(hash) });
+          return sendJson(res, 200, sessionDevicesView(hash));
         }
         case 'commands': {
-          requireSession(req);
+          const scope = sessionScope(requireSession(req));
           const id = url.searchParams.get('device');
           if (id && !deviceById(id)) return sendError(res, 404, 'not_found');
-          const list = (id ? [id] : store.devices.map((d) => d.id)).flatMap((d) => queueOf(d).list(50));
+          if (id && !inScope(scope, id)) return sendError(res, 403, 'device');
+          const list = (id ? [id] : store.devices.map((d) => d.id).filter((d) => inScope(scope, d))).flatMap((d) => queueOf(d).list(50));
           list.sort((a, b) => b.created - a.created);
           return sendJson(res, 200, { commands: list.slice(0, 50).map(commandView) });
         }
         case 'threads': {
-          requireSession(req);
+          const scope = sessionScope(requireSession(req));
           const id = url.searchParams.get('device');
           if (id && !deviceById(id)) return sendError(res, 404, 'not_found');
-          const list = (id ? [id] : store.devices.map((d) => d.id))
+          if (id && !inScope(scope, id)) return sendError(res, 403, 'device');
+          const list = (id ? [id] : store.devices.map((d) => d.id).filter((d) => inScope(scope, d)))
             .flatMap((d) => mirrorOf(d).listThreads().map((t) => ({ device: d, ...t })));
           list.sort((a, b) => b.last.at - a.last.at);
           return sendJson(res, 200, { threads: list });
         }
         case 'search': {
-          requireSession(req);
+          const scope = sessionScope(requireSession(req));
           const q = (url.searchParams.get('q') || '').trim().toLowerCase().slice(0, 100);
           if (!q) return sendJson(res, 200, { messages: [] });
-          const found = store.devices.flatMap((d) => mirrorOf(d.id).search(q).map((m) => ({ ...m, device: d.id })));
+          const found = store.devices.filter((d) => inScope(scope, d.id)).flatMap((d) => mirrorOf(d.id).search(q).map((m) => ({ ...m, device: d.id })));
           found.sort((a, b) => b.at - a.at);
           return sendJson(res, 200, { messages: found.slice(0, SEARCH_MAX) });
         }
@@ -938,7 +1019,8 @@ export function createApp({
     } else if (m === 'DELETE') {
       if (name === 'events') {
         browserGuard(req);
-        requireSession(req);
+        // Удалить всё (в том числе события других телефонов) — только сессия владельца.
+        if (!sessionManages(requireSession(req))) return sendError(res, 403, 'owner');
         const deleted = store.deleteAll();
         broadcast('deleted', { all: true });
         return sendJson(res, 200, { ok: true, deleted });
@@ -953,10 +1035,11 @@ export function createApp({
       }
       if (name.startsWith('events/')) {
         browserGuard(req);
-        requireSession(req);
+        const hash = requireSession(req);
         let id;
         try { id = decodeURIComponent(name.slice('events/'.length)); } catch { return sendError(res, 400, 'bad_request'); }
-        if (!store.deleteEvent(id)) return sendError(res, 404, 'not_found');
+        // Сессия не от владельца удаляет только события своего телефона.
+        if (!store.deleteEvent(id, (ev) => inScope(sessionScope(hash), ev.device))) return sendError(res, 404, 'not_found');
         broadcast('deleted', { id });
         return sendJson(res, 200, { ok: true });
       }

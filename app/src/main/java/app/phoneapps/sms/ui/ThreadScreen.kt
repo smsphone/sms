@@ -59,6 +59,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -95,10 +96,15 @@ private sealed interface ChatRow {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ThreadScreen(threadId: Long, addressArg: String, initialText: String, onBack: () -> Unit) {
+fun ThreadScreen(threadId: Long, addressArg: String, initialText: String, autoRead: Boolean = true, onBack: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val vm: ThreadViewModel = viewModel(factory = ThreadViewModel.factory(threadId))
+    // -1 — диалога ещё нет (открыт ссылкой sms:): системная база создаст его при первой отправке, тогда переключаемся на него.
+    var tid by rememberSaveable(threadId) { mutableLongStateOf(threadId) }
+    // Диалог открыт чужим приложением (не своим уведомлением) — не отмечаем прочитанным, пока пользователь сам не ответит.
+    var readOnOpen by rememberSaveable(threadId) { mutableStateOf(autoRead) }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    val vm: ThreadViewModel = viewModel(key = "thread/$tid", factory = ThreadViewModel.factory(tid))
     val items by vm.items.collectAsStateWithLifecycle()
     val s by vm.settings.collectAsStateWithLifecycle()
     val address = items.lastOrNull { it.msg.address.isNotBlank() }?.msg?.address ?: addressArg
@@ -112,12 +118,16 @@ fun ThreadScreen(threadId: Long, addressArg: String, initialText: String, onBack
     // Действует ли SIM, проверяем в момент отправки: её могли вынуть, пока экран открыт.
     val lastSub = items.lastOrNull { it.msg.subId >= 0 }?.msg?.subId ?: -1
 
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { Graph.openThread = threadId }
-    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { if (Graph.openThread == threadId) Graph.openThread = -1 }
-    DisposableEffect(threadId) { onDispose { if (Graph.openThread == threadId) Graph.openThread = -1 } }
-    LaunchedEffect(threadId, unread) {
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { Graph.openThread = tid }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { if (Graph.openThread == tid) Graph.openThread = -1 }
+    DisposableEffect(tid) {
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) Graph.openThread = tid
+        onDispose { if (Graph.openThread == tid) Graph.openThread = -1 }
+    }
+    LaunchedEffect(tid, unread, readOnOpen) {
+        if (!readOnOpen || tid < 0) return@LaunchedEffect
         if (unread > 0) vm.markRead()
-        Notifier.cancel(ctx, threadId)
+        Notifier.cancel(ctx, tid)
     }
 
     var text by rememberSaveable { mutableStateOf(initialText) }
@@ -213,11 +223,19 @@ fun ThreadScreen(threadId: Long, addressArg: String, initialText: String, onBack
                     val t = text.trim()
                     if (t.isNotEmpty()) {
                         text = ""
+                        // Пользователь ответил — значит, прочитал.
+                        readOnOpen = true
+                        val newThread = tid < 0
                         // Отправка живёт в области приложения: уход с экрана её не прервёт.
                         val app = ctx.applicationContext
                         Graph.scope.launch {
                             runCatching { Graph.repo.send(address, t, activeSub(lastSub)) }
                                 .onFailure { e -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { Toast.makeText(app, "Не отправлено: " + (e.message ?: "ошибка"), Toast.LENGTH_LONG).show() } }
+                            // Диалога не было: запись SMS его создала (даже неудачная) — показываем его.
+                            if (newThread) {
+                                val n = runCatching { Graph.repo.threadIdFor(address) }.getOrDefault(-1L)
+                                if (n >= 0) withContext(Dispatchers.Main) { tid = n }
+                            }
                         }
                     }
                 },
@@ -249,7 +267,7 @@ fun ThreadScreen(threadId: Long, addressArg: String, initialText: String, onBack
         onDismissRequest = { confirmDelete = false },
         title = { Text("Удалить чат?") },
         text = { Text("Все сообщения этого чата будут удалены с телефона.") },
-        confirmButton = { TextButton(onClick = { confirmDelete = false; Graph.scope.launch { Graph.repo.deleteThread(threadId) }; onBack() }) { Text("Удалить") } },
+        confirmButton = { TextButton(onClick = { confirmDelete = false; Graph.scope.launch { if (tid >= 0) Graph.repo.deleteThread(tid) }; onBack() }) { Text("Удалить") } },
         dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Отмена") } },
     )
 }

@@ -33,6 +33,20 @@ class MmsPduTest {
         assertEquals(MmsPdu.READ_ORIG_IND, MmsPdu.parse(bytes(0x8C, 0x88, 0x8D, 0x92))!!.type)
     }
 
+    /** Отправитель с невидимыми символами или слишком длинный — не показывается (уведомление без отправителя). */
+    @Test fun implausibleSenderIsDropped() {
+        assertEquals("+70000000101", MmsPdu.plausibleSender(" +70000000101 "))
+        assertEquals("SENDER", MmsPdu.plausibleSender("SENDER"))
+        assertNull(MmsPdu.plausibleSender(""))
+        assertNull(MmsPdu.plausibleSender("A".repeat(41)))
+        assertNull(MmsPdu.plausibleSender("SEN\u202EDER"))
+        assertNull(MmsPdu.plausibleSender("SEN\u200BDER"))
+        assertNull(MmsPdu.plausibleSender("SEN\nDER"))
+        val bad = "SEN\u202EDER/TYPE=PLMN"
+        val pdu = bytes(0x8C, 0x82, 0x98, "T4", 0x8D, 0x92, 0x89, bad.toByteArray().size + 2, 0x80, bad)
+        assertNull(MmsPdu.parse(pdu)!!.from)
+    }
+
     @Test fun garbageIsNotParsed() {
         assertNull(MmsPdu.parse(byteArrayOf()))
         assertNull(MmsPdu.parse(byteArrayOf(0x01, 0x82.toByte())))

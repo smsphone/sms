@@ -95,9 +95,6 @@ fun PcScreen(onBack: () -> Unit) {
             item {
                 var lan by remember { mutableStateOf("") }
                 var vpn by remember { mutableStateOf("") }
-                // Сервер ещё свободен: первому телефону нужен код, который сервер напечатал в свой журнал.
-                var needSetup by remember { mutableStateOf(false) }
-                var setup by remember { mutableStateOf("") }
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(lan, { lan = it.trim() }, Modifier.fillMaxWidth(), singleLine = true,
                         label = { Text("Адрес сервера в домашней сети") }, placeholder = { Text("например 192.168.0.10:8790") },
@@ -107,22 +104,15 @@ fun PcScreen(onBack: () -> Unit) {
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
                     Text("Только адреса домашней сети и VPN: 192.168.x.x, 10.x.x.x, 172.16–31.x.x, 100.64–127.x.x, *.ts.net, *.home.arpa, *.local.",
                         style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                    if (needSetup) {
-                        OutlinedTextField(setup, { setup = it.filter(Char::isDigit).take(8) }, Modifier.fillMaxWidth(), singleLine = true,
-                            label = { Text("Код с сервера") }, placeholder = { Text("от 6 до 8 цифр") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
-                        Text("К серверу ещё не подключён ни один телефон, поэтому первому нужен код настройки. Сервер печатает его при запуске: journalctl -u pc-bridge на сервере или файл setup-code в его папке данных.",
-                            style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                    }
-                    Button(enabled = busy == null && (!needSetup || setup.length in 6..8), onClick = {
+                    Button(enabled = busy == null, onClick = {
                         val u = PcAddress.normalize(lan)
                         val v = vpn.takeIf { it.isNotBlank() }?.let { PcAddress.normalize(it) ?: "" }
                         if (u == null || v == "") { msg = "Адрес не подходит: нужен адрес домашней сети или VPN"; return@Button }
                         msg = null; busy = "Подключение…"
                         pendingVpn = v
                         pairJob = scope.launch {
-                            try { pairing = PcLink.startPair(u, setup.takeIf { needSetup }); busy = null }
-                            catch (e: PcLink.SetupRequired) { busy = null; needSetup = true; if (e.wrong) { setup = ""; msg = "Код с сервера не подошёл. Проверьте его в журнале сервера или в файле setup-code. После 5 неверных кодов сервер 15 минут не принимает код с этого телефона." } }
+                            try { pairing = PcLink.startPair(u); busy = null }
+                            catch (e: kotlinx.coroutines.CancellationException) { throw e }
                             catch (e: Exception) { pairing = null; busy = null; msg = e.message }
                         }
                     }) { Text(busy ?: "Подключить") }
@@ -130,7 +120,7 @@ fun PcScreen(onBack: () -> Unit) {
             }
             item {
                 Header("Как это устроено")
-                Hint("1. Запустите на домашнем компьютере или сервере pc-bridge и откройте его страницу в браузере (по HTTPS или на самом сервере).\n2. Введите здесь его адрес и нажмите «Подключить». Первому телефону понадобится код с сервера из его журнала.\n3. На телефоне и на странице появится код из 6 цифр. Если коды совпадают, нажмите на телефоне «Коды совпадают».\n4. Чтобы видеть сообщения, нажмите на странице «Войти» и введите её код здесь: «Войти в браузере».\n\nКод сверки защищает от подмены: если кто-то в сети перехватит подключение, коды будут разными.")
+                Hint("1. Запустите на домашнем компьютере или сервере pc-bridge и откройте его страницу в браузере (по HTTPS или на самом сервере).\n2. Введите здесь его адрес и нажмите «Подключить». Первому телефону понадобится код с сервера из его журнала: его вводят в окне сверки кодов.\n3. На телефоне и на странице появится код из 6 цифр. Если коды совпадают, нажмите на телефоне «Коды совпадают».\n4. Чтобы видеть сообщения, нажмите на странице «Войти» и введите её код здесь: «Войти в браузере».\n\nКод сверки защищает от подмены: если кто-то в сети перехватит подключение, коды будут разными.")
             }
         } else {
             item {
@@ -246,6 +236,8 @@ fun PcScreen(onBack: () -> Unit) {
     }
 
     pairing?.let { p ->
+        // Сервер свободен: первому телефону нужен код настройки. Он уходит только вместе с «Коды совпадают», зашифрованным.
+        var setup by remember(p) { mutableStateOf("") }
         AlertDialog(onDismissRequest = {},
             title = { Text("Сверьте код") },
             text = {
@@ -256,14 +248,24 @@ fun PcScreen(onBack: () -> Unit) {
                         Text("Ждём разрешения. К серверу уже подключён другой телефон: на странице ПК или на телефоне-владельце (Сообщения → Настройки → Компьютер) сверьте этот код и нажмите «Разрешить».")
                         Spacer(Modifier.height(12.dp))
                         LinearProgressIndicator(Modifier.fillMaxWidth())
-                    } else Text("Откройте страницу сервера на компьютере. Если там тот же код — нажмите «Коды совпадают». Если другой — отмените: кто-то мог вмешаться в подключение.")
+                    } else {
+                        Text("Откройте страницу сервера на компьютере. Если там тот же код — нажмите «Коды совпадают». Если другой — отмените: кто-то мог вмешаться в подключение.")
+                        if (p.needsSetup) {
+                            Spacer(Modifier.height(12.dp))
+                            OutlinedTextField(setup, { setup = it.filter(Char::isDigit).take(8) }, Modifier.fillMaxWidth(), singleLine = true,
+                                enabled = !confirming, label = { Text("Код с сервера") }, placeholder = { Text("8 цифр") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
+                            Text("К серверу ещё не подключён ни один телефон, поэтому первому нужен код настройки. Сервер печатает его при запуске: journalctl -u pc-bridge на сервере или файл setup-code в его папке данных. Неверный код отменяет подключение.",
+                                style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                        }
+                    }
                 }
             },
             confirmButton = {
-                TextButton(enabled = !confirming, onClick = {
+                TextButton(enabled = !confirming && (!p.needsSetup || setup.length == 8), onClick = {
                     confirming = true
                     pairJob = scope.launch {
-                        val e = PcLink.confirmPair(p) { waitingApproval = true }
+                        val e = PcLink.confirmPair(p, setup.takeIf { p.needsSetup }) { waitingApproval = true }
                         confirming = false; pairing = null; waitingApproval = false
                         if (e == null) { pendingVpn?.let { PcLink.setVpnUrl(it) }; msg = "Подключено. Теперь войдите в браузере."; PcLink.hello(); login = true }
                         else msg = e
@@ -276,21 +278,37 @@ fun PcScreen(onBack: () -> Unit) {
         var code by remember { mutableStateOf("") }
         var err by remember { mutableStateOf<String?>(null) }
         var sending by remember { mutableStateOf(false) }
+        // Сначала узнаём у сервера, какой браузер просит войти, и показываем это; вход подтверждается вторым нажатием.
+        var who by remember { mutableStateOf<PcLink.LoginInfo?>(null) }
         AlertDialog(onDismissRequest = { login = false },
-            title = { Text("Вход в браузере") },
+            title = { Text(if (who == null) "Вход в браузере" else "Разрешить вход?") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Откройте страницу сервера на компьютере, нажмите «Войти» и введите код с её экрана.")
-                    OutlinedTextField(code, { code = it.filter(Char::isDigit).take(6) }, singleLine = true, label = { Text("Код из 6 цифр") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), isError = err != null,
-                        supportingText = err?.let { e -> { Text(e) } })
+                    val w = who
+                    if (w == null) {
+                        Text("Откройте страницу сервера на компьютере, нажмите «Войти» и введите код с её экрана.")
+                        OutlinedTextField(code, { code = it.filter(Char::isDigit).take(6); err = null }, singleLine = true, label = { Text("Код из 6 цифр") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), isError = err != null,
+                            supportingText = err?.let { e -> { Text(e) } })
+                    } else {
+                        Text("С этим кодом просит войти браузер:")
+                        Text(w.ua, style = MaterialTheme.typography.titleMedium)
+                        if (w.ip.isNotBlank()) Text("адрес " + w.ip, style = MaterialTheme.typography.bodyMedium)
+                        Text("Разрешайте, только если это ваш компьютер и вы сами только что нажали «Войти». Браузер увидит сообщения на сервере.",
+                            style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                        err?.let { Text(it, color = cs.error, style = MaterialTheme.typography.bodySmall) }
+                    }
                 }
             },
             confirmButton = {
-                TextButton(enabled = code.length == 6 && !sending, onClick = {
+                if (who == null) TextButton(enabled = code.length == 6 && !sending, onClick = {
+                    sending = true
+                    scope.launch { val (info, e) = PcLink.previewLogin(code); sending = false; if (info != null) who = info else err = e }
+                }) { Text("Далее") }
+                else TextButton(enabled = !sending, onClick = {
                     sending = true
                     scope.launch { val e = PcLink.approve(code); sending = false; if (e == null) { login = false; msg = "Браузер вошёл"; browsers = runCatching { PcLink.sessions() }.getOrNull() } else err = e }
-                }) { Text("Войти") }
+                }) { Text("Разрешить вход") }
             },
             dismissButton = { TextButton(onClick = { login = false }) { Text("Отмена") } })
     }

@@ -46,7 +46,8 @@ data class RemoteState(val running: Boolean = false, val online: Boolean = false
 /**
  * Управление с ПК (раздел «Команды с ПК» в pc-bridge/PROTOCOL.md): пока включено, служба держит долгий опрос команд
  * (ответить SMS, удалить, прочитать, позвонить) и выгружает переписку. SMS читаются и пишутся здесь же;
- * звонок начинает «Телефон» (Dialer).
+ * звонок начинает «Телефон» (Dialer). SMS на короткие номера, буквенные имена, номера банков и экстренные,
+ * SMS сверх 20 за час и любой звонок — только после подтверждения на телефоне (RemoteGuard, RemoteConfirm).
  */
 object PcRemote {
     internal const val CH = "pc_remote"
@@ -71,7 +72,7 @@ object PcRemote {
 
     /** Телефон отключён: индекс выгрузки и память о выполненных командах больше не нужны. */
     internal fun forget(ctx: Context) {
-        for (f in listOf(SYNC_INDEX, PcRemoteService.DONE)) File(ctx.noBackupFilesDir, f).delete()
+        for (f in listOf(SYNC_INDEX, PcRemoteService.DONE, RemoteConfirm.FILE)) File(ctx.noBackupFilesDir, f).delete()
     }
 }
 
@@ -206,12 +207,27 @@ class PcRemoteService : Service() {
         val res = JSONObject().put("id", id)
         val repo = Graph.repo
         try {
+            // Команда пролежала в очереди дольше 10 минут (телефон был без связи) — не выполнять: время ушло.
+            if ((type == "send" || type == "call") && RemoteGuard.stale(c.optLong("created"), System.currentTimeMillis()))
+                error("Команда устарела: прошло больше 10 минут")
             when (type) {
                 "send" -> {
                     val address = a.getString("address").trim(); val text = a.getString("text")
-                    require(address.isNotEmpty() && text.isNotBlank()) { "Пустой номер или текст" }
-                    val mid = repo.send(address, text, a.optInt("sim", -1))
-                    res.put("ok", true).put("result", JSONObject().put("mid", mid.toString()))
+                    RemoteGuard.checkSend(address, text)?.let { error(it) }
+                    val sim = a.optInt("sim", -1)
+                    val why = RemoteConfirm.sendReason(this, address)
+                    if (why != null) {
+                        val asked = RemoteConfirm.ask(this, id, "send", JSONObject().put("address", address).put("text", text).put("sim", sim),
+                            "С ПК: отправить SMS на " + RemoteConfirm.who(address) + "?",
+                            "«" + RemoteGuard.preview(text) + "»\nНужно подтверждение: $why.", "Отправить")
+                        if (!asked) error("Нужно подтверждение на телефоне, но уведомления «Сообщений» выключены")
+                        res.put("ok", true).put("result", JSONObject().put("needsConfirm", true))
+                    } else {
+                        val mid = repo.send(address, text, sim)
+                        RemoteConfirm.countSent(this)
+                        RemoteConfirm.sent(this, address, text)
+                        res.put("ok", true).put("result", JSONObject().put("mid", mid.toString()))
+                    }
                 }
                 "read" -> {
                     val t = a.getLong("thread")
@@ -220,14 +236,25 @@ class PcRemoteService : Service() {
                 }
                 "delete" -> {
                     val mids = a.optJSONArray("mids")
-                    if (mids != null) for (i in 0 until mids.length()) repo.deleteMessage(mids.getString(i).toLong())
-                    else a.getLong("thread").let { t -> repo.deleteThread(t); Notifier.cancel(this, t) }
+                    if (mids != null) {
+                        for (i in 0 until mids.length()) repo.deleteMessage(mids.getString(i).toLong())
+                        Notifier.notifyRemoteInfo(this, "Удалено с ПК: " + RemoteGuard.messages(mids.length()))
+                    } else a.getLong("thread").let { t ->
+                        val (count, address) = threadBrief(t)
+                        repo.deleteThread(t); Notifier.cancel(this, t)
+                        Notifier.notifyRemoteInfo(this, "Удалено с ПК: " + RemoteGuard.messages(count),
+                            "Весь чат" + (address?.let { " с " + RemoteConfirm.who(it) } ?: ""))
+                    }
                     res.put("ok", true)
                 }
                 "call" -> {
                     if (!PcLink.state.value.prefs.remoteCalls) error("Звонки с ПК выключены на телефоне")
-                    Dialer.call(this, a.getString("number"))?.let { error(it) }
-                    res.put("ok", true)
+                    // Любой звонок с ПК — только после подтверждения на телефоне.
+                    val number = Dialer.dialable(a.getString("number")) ?: error("Это не номер телефона")
+                    if (!RemoteConfirm.ask(this, id, "call", JSONObject().put("number", number),
+                            "С ПК: позвонить на " + RemoteConfirm.who(number) + "?", "Звонок начнёт «Телефон».", "Позвонить"))
+                        error("Нужно подтверждение на телефоне, но уведомления «Сообщений» выключены")
+                    res.put("ok", true).put("result", JSONObject().put("needsConfirm", true))
                 }
                 "resync" -> { indexFile.delete(); changes.trySend(Unit); res.put("ok", true) }
                 else -> res.put("ok", false).put("error", "Неизвестная команда")
@@ -242,6 +269,12 @@ class PcRemoteService : Service() {
         changes.trySend(Unit)
         // Итог уйдёт со следующим долгим опросом: он начнётся сразу после этой пачки.
     }
+
+    /** Сколько SMS в диалоге и адрес собеседника: для уведомления об удалении с ПК. */
+    private fun threadBrief(threadId: Long): Pair<Int, String?> = runCatching {
+        contentResolver.query(Telephony.Sms.CONTENT_URI, arrayOf(Telephony.Sms.ADDRESS), "${Telephony.Sms.THREAD_ID}=?", arrayOf(threadId.toString()), null)
+            ?.use { c -> c.count to (if (c.moveToFirst()) c.getString(0) else null) }
+    }.getOrNull() ?: (0 to null)
 
     // ---------- Переписка ----------
 

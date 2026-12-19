@@ -10,8 +10,9 @@ stage проверяет APK до того, как он попадёт в рел
 apksigner и aapt2 берутся из $ANDROID_HOME/build-tools/35.0.0 (или ANDROID_SDK_ROOT, local.properties).
 
 manifest.json: {"apps": {"app.phoneapps.sms": {versionCode, versionName, file, sha256, size}}} — его читает update/Updater.kt.
-publish кладёт APK, manifest.json, TAG и NOTES.md отдельным коммитом в ветку release-upload и пушит её;
+publish кладёт APK, manifest.json, TAG, COMMIT и NOTES.md отдельным коммитом в ветку release-upload и пушит её;
 релиз создаёт GitHub Actions (.github/workflows/release.yml) и удаляет ветку. Рабочее дерево не трогается.
+COMMIT — SHA коммита main, из которого собран APK (stage записывает его при чистом рабочем дереве): на него ставится метка релиза.
 """
 import argparse, hashlib, json, os, re, shutil, subprocess, sys
 from pathlib import Path
@@ -78,6 +79,12 @@ def stage():
     tag = "v" + name
     out = ROOT / "dist" / tag
     out.mkdir(parents=True, exist_ok=True)
+    # Коммит, из которого собран APK: на него релиз поставит метку. При незакоммиченных правках его не знаем.
+    if git("status", "--porcelain").strip():
+        (out / "COMMIT").unlink(missing_ok=True)
+        print("есть незакоммиченные изменения: COMMIT не записан", file=sys.stderr)
+    else:
+        (out / "COMMIT").write_text(git("rev-parse", "HEAD"))
     file = f"{NAME}-{name}.apk"
     dst = out / file
     shutil.copyfile(apk, dst)
@@ -122,8 +129,14 @@ def publish(remote, notes, staged=None):
         if git("status", "--porcelain").strip():
             sys.exit("есть незакоммиченные изменения: релиз собирается только из закоммиченного кода")
         out, tag = stage()
-    rows = [f"100644 blob {blob(p.read_bytes())}\t{p.name}" for p in sorted(out.iterdir())]
+    head = git("rev-parse", "HEAD").strip()
+    built = (out / "COMMIT").read_text().strip() if (out / "COMMIT").exists() else head
+    if not re.fullmatch(r"[0-9a-f]{40}", built) or \
+            subprocess.run(["git", "merge-base", "--is-ancestor", built, head], cwd=ROOT).returncode != 0:
+        sys.exit(f"COMMIT {built}: такого коммита нет в main")
+    rows = [f"100644 blob {blob(p.read_bytes())}\t{p.name}" for p in sorted(out.iterdir()) if p.name != "COMMIT"]
     rows.append(f"100644 blob {blob(tag + chr(10))}\tTAG")
+    rows.append(f"100644 blob {blob(built + chr(10))}\tCOMMIT")
     rows.append(f"100644 blob {blob(Path(notes).read_text() if notes else '')}\tNOTES.md")
     wf = git("rev-parse", "HEAD:.github/workflows/release.yml").strip()
     wf_tree = git("mktree", inp=f"100644 blob {wf}\trelease.yml\n").strip()

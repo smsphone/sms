@@ -34,27 +34,27 @@ test('сквозной сценарий: подключение, события,
   r = await api('/api/v1/state');
   assert.equal(r.headers.get('cache-control'), 'no-store');
   let st = await r.json();
-  assert.deepEqual(st, { paired: false, deviceName: null, pairedAt: null, authed: false, pending: [] });
+  assert.deepEqual(st, { paired: false, authed: false, pending: [] }, 'без сессии — ни имени телефона, ни времени подключения');
 
-  // --- телефон: pair/start с обязательством и кодом настройки ---
+  // --- телефон: pair/start только с обязательством (код настройки — в зашифрованном confirm) ---
   const phone = newKeyPair();
   const setup = srv.app.setupCode();
   assert.match(setup, /^\d{8}$/);
   assert.equal(fs.readFileSync(path.join(dataDir, 'data', 'setup-code'), 'utf8').trim(), setup, 'код лежит в файле');
   assert.equal(fs.statSync(path.join(dataDir, 'data', 'setup-code')).mode & 0o777, 0o600);
-  r = await post('/api/v1/pair/start', { commit: b64u(sha256(phone.pub)), name: 'Телефон 1' });
-  assert.equal(r.status, 403);
-  assert.deepEqual(await r.json(), { error: 'setup_required' }, 'без кода свободный сервер не занять');
   r = await post('/api/v1/pair/start', { commit: b64u(sha256(phone.pub)), name: 'Телефон 1', setup });
+  assert.equal(r.status, 426);
+  assert.deepEqual(await r.json(), { error: 'update_app' }, 'код настройки в открытом pair/start не принимается');
+  r = await post('/api/v1/pair/start', { commit: b64u(sha256(phone.pub)), name: 'Телефон 1' });
   assert.equal(r.status, 200);
-  assert.equal(r.status, 200);
-  const { pairId, serverPub } = await r.json();
+  const { pairId, serverPub, setup: needSetup } = await r.json();
+  assert.equal(needSetup, true, 'сервер свободен: в confirm нужен код настройки');
   assert.equal(pairId.length, 22);
   assert.equal(unb64u(pairId).length, 16);
   const sPub = unb64u(serverPub);
   const { k, sas } = deriveKeys(sharedSecret(phone.ecdh, sPub), phone.pub, sPub);
 
-  r = await post('/api/v1/pair/start', { commit: 'AAAA', name: 'x', setup });
+  r = await post('/api/v1/pair/start', { commit: 'AAAA', name: 'x' });
   assert.equal(r.status, 400);
   assert.deepEqual(await r.json(), { error: 'commit' });
 
@@ -94,7 +94,7 @@ test('сквозной сценарий: подключение, события,
   assert.deepEqual(await r.json(), { error: 'expired' });
   r = await post(CONFIRM, phoneApi.envelope(CONFIRM, { ts: Date.now() - 11 * 60000, name: 'x' }));
   assert.equal(r.status, 409, 'часы проверяются и при подтверждении');
-  const confirmEnv = phoneApi.envelope(CONFIRM, { ts: Date.now(), name: 'Телефон 1' });
+  const confirmEnv = phoneApi.envelope(CONFIRM, { ts: Date.now(), name: 'Телефон 1', setup });
   r = await post(CONFIRM, confirmEnv);
   assert.equal(r.status, 200);
   assert.equal(r.headers.get('set-cookie'), null, 'подключение не даёт сессии');
@@ -114,7 +114,8 @@ test('сквозной сценарий: подключение, события,
   st = await (await api('/api/v1/state')).json();
   assert.equal(st.paired, true);
   assert.equal(st.authed, false);
-  assert.equal(st.deviceName, 'Телефон 1');
+  assert.equal(st.deviceName, undefined, 'без сессии имя телефона не отдаём');
+  assert.equal(st.pairedAt, undefined);
   assert.equal(st.pending, undefined);
 
   // --- зашифрованные запросы телефона ---
@@ -137,6 +138,7 @@ test('сквозной сценарий: подключение, события,
   const { cookie: cookie1 } = await browserLogin(base, phoneCall);
   st = await (await api('/api/v1/state', { headers: { cookie: cookie1 } })).json();
   assert.equal(st.authed, true);
+  assert.equal(st.deviceName, 'Телефон 1', 'с сессией — имя телефона есть');
 
   const now = Date.now();
   const e1 = { id: crypto.randomUUID(), kind: 'sms', at: now - 60000, from: '+70000000001', name: 'Банк', text: 'Код 1234\nникому не сообщайте', tag: 'bank', code: '1234', note: 'известный отправитель: банк' };
@@ -473,7 +475,7 @@ test('несколько телефонов: одобрение, отклоне�
   r = await get('/api/v1/events', cookie);
   assert.equal(r.status, 401, 'сессии отозваны');
   st = await (await get('/api/v1/state')).json();
-  assert.deepEqual(st, { paired: false, deviceName: null, pairedAt: null, authed: false, pending: [] }, 'сервер свободен, старые заявки сброшены');
+  assert.deepEqual(st, { paired: false, authed: false, pending: [] }, 'сервер свободен, старые заявки сброшены');
   res = await p6.call(CONFIRM, { ts: Date.now(), name: 'x' });
   assert.equal(res.status, 410, 'висящая заявка не может занять сервер');
   const again = await pairPhone(base, 'Телефон 7', srv.app.setupCode());

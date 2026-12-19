@@ -35,7 +35,9 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import app.phoneapps.sms.notify.Notifier
 import app.phoneapps.sms.receive.NotificationActionReceiver
+import app.phoneapps.sms.smart.Senders
 import app.phoneapps.sms.ui.ConversationsScreen
 import app.phoneapps.sms.ui.NewMessageScreen
 import app.phoneapps.sms.ui.OnboardingScreen
@@ -46,7 +48,9 @@ import app.phoneapps.sms.ui.theme.AppTheme
 import app.phoneapps.sms.ui.theme.isDark
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 object Roles {
     /** Демо-сборка ведёт себя как SMS-приложение по умолчанию: без онбординга и запроса роли. */
@@ -110,8 +114,9 @@ private fun Root(incoming: MutableStateFlow<Intent?>) {
     }
 }
 
-fun threadRoute(threadId: Long, address: String, body: String = "") =
-    "thread/$threadId?address=${Uri.encode(address)}&body=${Uri.encode(body)}"
+/** read = false — не отмечать диалог прочитанным при открытии (открыт чужим приложением или ссылкой). */
+fun threadRoute(threadId: Long, address: String, body: String = "", read: Boolean = true) =
+    "thread/$threadId?address=${Uri.encode(address)}&body=${Uri.encode(body)}&read=$read"
 
 @Composable
 private fun AppNav(incoming: MutableStateFlow<Intent?>) {
@@ -139,15 +144,17 @@ private fun AppNav(incoming: MutableStateFlow<Intent?>) {
             )
         }
         composable(
-            "thread/{id}?address={address}&body={body}",
+            "thread/{id}?address={address}&body={body}&read={read}",
             arguments = listOf(
                 navArgument("id") { type = NavType.LongType },
                 navArgument("address") { type = NavType.StringType; defaultValue = "" },
                 navArgument("body") { type = NavType.StringType; defaultValue = "" },
+                navArgument("read") { type = NavType.BoolType; defaultValue = true },
             ),
         ) { e ->
             val a = e.arguments!!
-            ThreadScreen(a.getLong("id"), a.getString("address").orEmpty(), a.getString("body").orEmpty(), onBack = { nav.popBackStack() })
+            ThreadScreen(a.getLong("id"), a.getString("address").orEmpty(), a.getString("body").orEmpty(),
+                autoRead = a.getBoolean("read", true), onBack = { nav.popBackStack() })
         }
         composable("new?body={body}", arguments = listOf(navArgument("body") { type = NavType.StringType; defaultValue = "" })) { e ->
             NewMessageScreen(
@@ -167,7 +174,10 @@ private suspend fun handleIntent(ctx: Context, i: Intent, nav: NavHostController
     if (i.getBooleanExtra(MainActivity.EXTRA_UPDATES, false)) { nav.navigate("settings/updates") { popUpTo("list") }; return }
     val threadId = i.getLongExtra(NotificationActionReceiver.EXTRA_THREAD, -1L)
     if (threadId >= 0) {
-        nav.navigate(threadRoute(threadId, i.getStringExtra(NotificationActionReceiver.EXTRA_ADDRESS).orEmpty())) { popUpTo("list") }
+        // thread_id может прислать любое приложение. Отметить прочитанным и снять уведомление можно только
+        // из своего уведомления (в нём секрет установки); чужой интент диалог только открывает.
+        val own = withContext(Dispatchers.IO) { Notifier.isOwnOpen(ctx, i) }
+        nav.navigate(threadRoute(threadId, i.getStringExtra(NotificationActionReceiver.EXTRA_ADDRESS).orEmpty(), read = own)) { popUpTo("list") }
         return
     }
     val body = i.getStringExtra("sms_body") ?: i.getStringExtra(Intent.EXTRA_TEXT) ?: ""
@@ -176,10 +186,21 @@ private suspend fun handleIntent(ctx: Context, i: Intent, nav: NavHostController
         val address = Uri.decode(data.schemeSpecificPart.substringBefore('?')).split(';', ',').firstOrNull()?.trim().orEmpty()
         val queryBody = data.schemeSpecificPart.substringAfter("?body=", "").let(Uri::decode)
         if (address.isNotEmpty()) {
-            val t = withContext(Dispatchers.IO) { runCatching { Graph.repo.threadIdFor(address) }.getOrDefault(-1L) }
-            nav.navigate(threadRoute(t, address, body.ifEmpty { queryBody })) { popUpTo("list") }
+            // Только уже существующий диалог: новый в системной базе появится, когда пользователь отправит SMS.
+            val t = runCatching { existingThread(address) }.getOrDefault(-1L)
+            nav.navigate(threadRoute(t, address, body.ifEmpty { queryBody }, read = false)) { popUpTo("list") }
         } else nav.navigate("new?body=${Uri.encode(body)}")
         return
     }
     if (i.action == Intent.ACTION_SEND && body.isNotEmpty()) nav.navigate("new?body=${Uri.encode(body)}")
+}
+
+/** Диалог с этим адресом из снимка переписки или -1. В системной базе ничего не создаёт. */
+private suspend fun existingThread(address: String): Long {
+    val snap = withTimeoutOrNull(5_000) { Graph.repo.state.first { it.loaded } } ?: return -1L
+    val key = Senders.prefKey(address)
+    if (key.isEmpty()) return -1L
+    return withContext(Dispatchers.Default) {
+        snap.threads.entries.firstOrNull { (_, items) -> items.firstOrNull()?.let { Senders.prefKey(it.msg.address) == key } == true }?.key ?: -1L
+    }
 }

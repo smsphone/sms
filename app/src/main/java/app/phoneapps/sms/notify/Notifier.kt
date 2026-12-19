@@ -20,11 +20,20 @@ import app.phoneapps.sms.receive.NotificationActionReceiver
 import app.phoneapps.sms.smart.MsgClass
 import app.phoneapps.sms.smart.SenderInfo
 import app.phoneapps.sms.smart.Verdict
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.concurrent.atomic.AtomicInteger
 
 object Notifier {
     const val CH_MSG = "messages"
     const val CH_SPAM = "spam"
     const val CH_MMS = "mms"
+    /** Подтверждение отправки SMS и звонка с ПК. */
+    const val CH_PC_ASK = "pc_ask"
+    /** Что сделано с ПК: отправлено, удалено. */
+    const val CH_PC_INFO = "pc_info"
+    /** Секрет установки в уведомлениях приложения: только с ним открытие диалога отмечает его прочитанным. */
+    const val EXTRA_OPEN_TOKEN = "open_token"
     private const val SPAM_OFFSET = 1_000_000
 
     fun createChannels(ctx: Context) {
@@ -39,6 +48,12 @@ object Notifier {
             },
             NotificationChannel(CH_MMS, "MMS", NotificationManager.IMPORTANCE_DEFAULT).apply {
                 description = "MMS пока не поддерживаются"
+            },
+            NotificationChannel(CH_PC_ASK, "Подтверждение действий с ПК", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Отправка SMS на короткие номера и номера банков, звонки — только после подтверждения"
+            },
+            NotificationChannel(CH_PC_INFO, "Действия с ПК", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "Что отправлено или удалено с компьютера"
             },
         ))
     }
@@ -56,6 +71,7 @@ object Notifier {
             .setAction("app.phoneapps.sms.OPEN_THREAD")
             .putExtra(NotificationActionReceiver.EXTRA_THREAD, threadId)
             .putExtra(NotificationActionReceiver.EXTRA_ADDRESS, address)
+            .putExtra(EXTRA_OPEN_TOKEN, openToken(ctx))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
@@ -154,20 +170,116 @@ object Notifier {
         runCatching { NotificationManagerCompat.from(ctx).notify(threadId.toInt(), b.build()) }
     }
 
-    /** threadId < 0 — отправитель неизвестен: касание открывает список диалогов. */
-    fun notifyMms(ctx: Context, threadId: Long = -1, address: String = "") {
+    /**
+     * threadId < 0 или sender == null — отправитель неизвестен: касание открывает список диалогов.
+     * sender проверен так же, как у SMS (контакт, реестр банков, похожее на банк имя).
+     */
+    fun notifyMms(ctx: Context, threadId: Long = -1, sender: SenderInfo? = null, bankBadges: Boolean = true) {
         if (!allowed(ctx)) return
-        val open = if (threadId >= 0) openIntent(ctx, threadId, address) else PendingIntent.getActivity(
+        val address = sender?.address.orEmpty()
+        val open = if (threadId >= 0 && sender != null) openIntent(ctx, threadId, address) else PendingIntent.getActivity(
             ctx, 0, Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        val base = "Эта версия ещё не загружает MMS. Попросите отправителя написать SMS или временно включите другое приложение сообщений."
+        val text = sender?.lookalikeOf?.let { "Похоже на подделку «$it»: имя отправителя можно подделать. $base" } ?: base
         val b = NotificationCompat.Builder(ctx, CH_MMS)
             .setSmallIcon(R.drawable.ic_stat_msg)
             .setContentIntent(open)
-            .setContentTitle(if (address.isNotBlank()) "Пришло MMS: " + app.phoneapps.sms.smart.Senders.technical(address) else "Пришло MMS")
-            .setContentText("Эта версия ещё не загружает MMS. Попросите отправителя написать SMS или временно включите другое приложение сообщений.")
-            .setStyle(NotificationCompat.BigTextStyle())
+            .setContentTitle(mmsTitle(sender, bankBadges))
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setAutoCancel(true)
         runCatching { NotificationManagerCompat.from(ctx).notify(SPAM_OFFSET - 1, b.build()) }
+    }
+
+    /** Заголовок как у SMS: название и полный технический адрес, «⚠» у похожего на банк имени. */
+    private fun mmsTitle(sender: SenderInfo?, bankBadges: Boolean): String {
+        if (sender == null) return "Пришло MMS"
+        val tech = app.phoneapps.sms.smart.Senders.technical(sender.address)
+        if (sender.lookalikeOf != null) return "⚠ Пришло MMS: $tech"
+        return buildString {
+            append("Пришло MMS: ").append(sender.display)
+            if (sender.isBank && sender.contactName == null && bankBadges) append(" · банк")
+            if (tech != sender.display) append(" · ").append(tech)
+        }
+    }
+
+    // ---------- Секрет своих уведомлений ----------
+
+    @Volatile private var token: String? = null
+
+    /** Случайный секрет этой установки (свои SharedPreferences). Чужие приложения его не знают. */
+    fun openToken(ctx: Context): String = token ?: synchronized(this) {
+        token ?: run {
+            val p = ctx.applicationContext.getSharedPreferences("notify", Context.MODE_PRIVATE)
+            p.getString("open_token", null) ?: ByteArray(24).also { SecureRandom().nextBytes(it) }
+                .joinToString("") { "%02x".format(it.toInt() and 0xff) }.also { p.edit().putString("open_token", it).apply() }
+        }.also { token = it }
+    }
+
+    /** Интент открыт из уведомления приложения (есть верный секрет), а не чужим приложением. */
+    fun isOwnOpen(ctx: Context, intent: Intent): Boolean {
+        val got = intent.getStringExtra(EXTRA_OPEN_TOKEN) ?: return false
+        return MessageDigest.isEqual(got.toByteArray(), openToken(ctx).toByteArray())
+    }
+
+    // ---------- Действия с ПК ----------
+
+    private val infoSeq = AtomicInteger()
+
+    /** Можно ли показать запрос подтверждения: уведомления разрешены и канал не выключен. */
+    fun canAsk(ctx: Context): Boolean {
+        if (!allowed(ctx) || !NotificationManagerCompat.from(ctx).areNotificationsEnabled()) return false
+        val ch = ctx.getSystemService(NotificationManager::class.java)?.getNotificationChannel(CH_PC_ASK)
+        return ch == null || ch.importance != NotificationManager.IMPORTANCE_NONE
+    }
+
+    /** Номер уведомления запроса: отрицательный, чтобы не совпасть с номерами диалогов. */
+    fun remoteAskId(id: String) = -100_000 - (id.hashCode() and 0xffff)
+
+    /** Запрос «С ПК: отправить SMS на …?» / «С ПК: позвонить на …?» с кнопками «да» и «Отклонить». */
+    fun notifyRemoteAsk(ctx: Context, id: String, title: String, text: String, okLabel: String, ok: PendingIntent, no: PendingIntent, timeoutMs: Long) {
+        if (!allowed(ctx)) return
+        val b = NotificationCompat.Builder(ctx, CH_PC_ASK)
+            .setSmallIcon(R.drawable.ic_stat_msg)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(false)
+            .setTimeoutAfter(timeoutMs)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(
+                NotificationCompat.Builder(ctx, CH_PC_ASK).setSmallIcon(R.drawable.ic_stat_msg)
+                    .setContentTitle("Подтвердите действие с ПК").build(),
+            )
+            // Подтвердить можно только на разблокированном телефоне.
+            .addAction(NotificationCompat.Action.Builder(0, okLabel, ok).setAuthenticationRequired(true).build())
+            .addAction(NotificationCompat.Action.Builder(0, "Отклонить", no).build())
+        runCatching { NotificationManagerCompat.from(ctx).notify(remoteAskId(id), b.build()) }
+    }
+
+    fun cancelRemoteAsk(ctx: Context, id: String) {
+        NotificationManagerCompat.from(ctx).cancel(remoteAskId(id))
+    }
+
+    /** Тихое уведомление о том, что сделано с ПК: «Отправлено с ПК: …», «Удалено с ПК: …». */
+    fun notifyRemoteInfo(ctx: Context, title: String, text: String? = null) {
+        if (!allowed(ctx)) return
+        val b = NotificationCompat.Builder(ctx, CH_PC_INFO)
+            .setSmallIcon(R.drawable.ic_stat_msg)
+            .setContentTitle(title)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setAutoCancel(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(
+                NotificationCompat.Builder(ctx, CH_PC_INFO).setSmallIcon(R.drawable.ic_stat_msg)
+                    .setContentTitle("Действие с ПК").build(),
+            )
+        if (text != null) b.setContentText(text).setStyle(NotificationCompat.BigTextStyle().bigText(text))
+        // Последние 50 действий видны по отдельности, дальше старые заменяются.
+        val n = -10 - Math.floorMod(infoSeq.getAndIncrement(), 50)
+        runCatching { NotificationManagerCompat.from(ctx).notify(n, b.build()) }
     }
 }

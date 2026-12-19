@@ -54,6 +54,9 @@ export function normalizeEvent(e, kinds = KINDS) {
   };
 }
 
+/** Ключ повтора: телефон и id события (события сервера — без телефона). */
+export const eventKey = (ev) => `${ev.device || ''}\n${ev.id}`;
+
 function emptyState() {
   return { version: 2, devices: [], colorSeq: 0, sessions: {}, settings: { retentionDays: 30 } };
 }
@@ -66,7 +69,7 @@ export class Store {
     this.noncesPath = path.join(this.dir, 'nonces.txt');
     this.state = emptyState();
     this.events = []; // по возрастанию at
-    this.byId = new Map();
+    this.byId = new Map(); // eventKey(ev) → ev: повтор — тот же id от того же телефона
     this.nonces = new Map(); // hex → время
   }
 
@@ -91,6 +94,14 @@ export class Store {
         this.state.devices = [migrated];
         this.state.colorSeq = 1;
       }
+      // Сессии без телефона, подтвердившего вход (by), — от старых версий. Со старым форматом телефон был один — значит,
+      // вход подтвердил он; иначе такую сессию не к чему привязать: её права неизвестны, браузер войдёт заново.
+      let dropped = false;
+      for (const [h, s] of Object.entries(this.state.sessions)) {
+        if (s && s.by) continue;
+        if (migrated && s) s.by = migrated.id; else { delete this.state.sessions[h]; dropped = true; }
+      }
+      if (dropped) this.saveState();
       if ('phone' in this.state || 'device' in this.state) {
         delete this.state.phone;
         delete this.state.device;
@@ -105,9 +116,9 @@ export class Store {
         if (!line.trim()) continue;
         let ev = null;
         try { ev = normalizeStored(JSON.parse(line)); } catch { /* битая строка */ }
-        if (!ev || this.byId.has(ev.id)) { dirty = true; continue; }
-        if (migrated && !ev.device) { ev.device = migrated.id; ev.deviceName = migrated.name; dirty = true; }
-        this.byId.set(ev.id, ev);
+        if (ev && migrated && !ev.device) { ev.device = migrated.id; ev.deviceName = migrated.name; dirty = true; }
+        if (!ev || this.byId.has(eventKey(ev))) { dirty = true; continue; }
+        this.byId.set(eventKey(ev), ev);
         this.events.push(ev);
       }
       this.events.sort((a, b) => a.at - b.at);
@@ -300,12 +311,13 @@ export class Store {
 
   // ---------- события ----------
 
-  /** Добавить нормализованные события; возвращает только новые (повторы по id пропускаются). */
+  /** Добавить нормализованные события; возвращает только новые (повтор — тот же id от того же телефона — пропускается). */
   addEvents(list) {
     const added = [];
     for (const ev of list) {
-      if (this.byId.has(ev.id)) continue;
-      this.byId.set(ev.id, ev);
+      const key = eventKey(ev);
+      if (this.byId.has(key)) continue;
+      this.byId.set(key, ev);
       added.push(ev);
     }
     if (!added.length) return added;
@@ -319,23 +331,26 @@ export class Store {
     return added;
   }
 
-  /** Сначала новые; before — строго раньше этого at. */
-  listEvents(before, limit) {
+  /** Сначала новые; before — строго раньше этого at; allow(ev) — какие события видны (по умолчанию все). */
+  listEvents(before, limit, allow = () => true) {
     const out = [];
     for (let i = this.events.length - 1; i >= 0 && out.length < limit; i--) {
       const ev = this.events[i];
       if (before !== null && ev.at >= before) continue;
+      if (!allow(ev)) continue;
       out.push(ev);
     }
     return out;
   }
 
-  deleteEvent(id) {
-    if (!this.byId.has(id)) return false;
-    this.byId.delete(id);
-    this.events = this.events.filter((e) => e.id !== id);
+  /** Удалить события с этим id, для которых allow(ev) (у разных телефонов id может совпасть). Возвращает число удалённых. */
+  deleteEvent(id, allow = () => true) {
+    const gone = this.events.filter((e) => e.id === id && allow(e));
+    if (!gone.length) return 0;
+    for (const e of gone) this.byId.delete(eventKey(e));
+    this.events = this.events.filter((e) => !gone.includes(e));
     this.rewriteEvents();
-    return true;
+    return gone.length;
   }
 
   deleteAll() {
@@ -354,7 +369,7 @@ export class Store {
     const keep = this.events.filter((e) => e.at >= cutoff);
     const removed = this.events.length - keep.length;
     if (removed) {
-      for (const e of this.events) if (e.at < cutoff) this.byId.delete(e.id);
+      for (const e of this.events) if (e.at < cutoff) this.byId.delete(eventKey(e));
       this.events = keep;
       this.rewriteEvents();
     }

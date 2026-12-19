@@ -111,16 +111,17 @@ function lastToken(v) {
   return parts.length ? parts[parts.length - 1] : '';
 }
 
+/** Адрес клиента неизвестен: прокси не прислал X-Forwarded-For. Это не IP, поэтому никаких исключений по адресу. */
+export const UNKNOWN_IP = 'unknown';
+
 /**
  * Адрес клиента. X-Forwarded-For берём только от доверенного прокси (TRUST_PROXY=loopback и соединение с этой машины),
- * последний адрес — его дописал прокси. proxied(req) — «запрос пришёл от доверенного прокси».
+ * последний адрес — его дописал прокси. proxied(req) — «запрос пришёл от доверенного прокси». Прокси без
+ * X-Forwarded-For — адрес неизвестен (UNKNOWN_IP), а не 127.0.0.1: иначе любой клиент прокси выглядел бы как эта машина.
  */
 export function clientIp(req, proxied = () => false) {
   const peer = req.socket.remoteAddress || '';
-  if (proxied(req)) {
-    const fwd = lastToken(req.headers['x-forwarded-for']);
-    if (fwd) return fwd;
-  }
+  if (proxied(req)) return lastToken(req.headers['x-forwarded-for']) || UNKNOWN_IP;
   return peer.startsWith('::ffff:') ? peer.slice(7) : peer;
 }
 

@@ -20,7 +20,7 @@ const commit = () => b64u(sha256(newKeyPair().pub));
 
 // ---------- S1: код настройки ----------
 
-test('S1: свободный сервер занимается только с кодом настройки (8 цифр); неверные попытки код не меняют', async (t) => {
+test('S1: свободный сервер занимается только с кодом настройки (8 цифр); код идёт только в зашифрованном pair/confirm', async (t) => {
   const { base, dataDir, setup } = await tempServer(t);
   const file = path.join(dataDir, 'setup-code');
   const code = setup();
@@ -28,45 +28,93 @@ test('S1: свободный сервер занимается только с �
   assert.equal(fs.readFileSync(file, 'utf8').trim(), code);
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
 
-  let r = await postTo(base, '/api/v1/pair/start', { commit: commit(), name: 'Телефон 1' });
-  assert.equal(r.status, 403);
-  assert.deepEqual(await r.json(), { error: 'setup_required' });
+  // Старое приложение слало код в открытом pair/start — такой запрос не принимается.
+  let r = await postTo(base, '/api/v1/pair/start', { commit: commit(), name: 'Телефон 1', setup: code });
+  assert.equal(r.status, 426);
+  assert.deepEqual(await r.json(), { error: 'update_app' });
 
-  // Неверные коды (меньше общего предела) код не меняют: владелец успеет ввести свой.
+  // Без кода заявка не подтверждается и сгорает.
+  let p = await startPhone(base, 'Телефон 1');
+  assert.equal(p.needSetup, true, 'pair/start сообщает, что нужен код');
+  let res = await p.call(CONFIRM, { ts: Date.now(), name: 'Телефон 1' });
+  assert.equal(res.status, 403);
+  assert.deepEqual(res.body, { error: 'setup_required' });
+  res = await p.call(CONFIRM, { ts: Date.now(), name: 'Телефон 1', setup: code });
+  assert.equal(res.status, 410, 'после неудачи заявка удалена: нужен новый pair/start');
+
+  // Неверные коды (меньше предела адреса) код не меняют; каждая неверная попытка сжигает свою заявку.
   const wrong = code === '00000000' ? '00000001' : '00000000';
   for (let i = 0; i < SETUP_IP_TRIES - 1; i++) { // 5-я неверная заперла бы этот адрес
-    r = await postTo(base, '/api/v1/pair/start', { commit: commit(), name: 'Телефон 1', setup: wrong });
-    assert.equal(r.status, 403);
-    assert.deepEqual(await r.json(), { error: 'setup_wrong' });
+    p = await startPhone(base, 'Телефон 1');
+    res = await p.call(CONFIRM, { ts: Date.now(), name: 'Телефон 1', setup: wrong });
+    assert.equal(res.status, 403);
+    assert.deepEqual(res.body, { error: 'setup_wrong' });
+    res = await p.call(CONFIRM, { ts: Date.now(), name: 'Телефон 1', setup: code });
+    assert.equal(res.status, 410, 'верный код на сгоревшей заявке не помогает');
   }
   assert.equal(setup(), code, 'код не сменился');
 
   // Верный код (с пробелами, как его вводят с экрана) — подключение проходит, код израсходован.
-  const p1 = await pairPhone(base, 'Телефон 1', code.slice(0, 4) + ' ' + code.slice(4));
+  // Код ни разу не уходит открытым текстом: в pair/start и pair/reveal его нет, а pair/confirm зашифрован.
+  const sent = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (url, opts = {}) => { sent.push(String(opts.body || '')); return realFetch(url, opts); };
+  let p1;
+  try { p1 = await pairPhone(base, 'Телефон 1', code.slice(0, 4) + ' ' + code.slice(4)); } finally { globalThis.fetch = realFetch; }
+  assert.ok(sent.length >= 3);
+  for (const body of sent) assert.ok(!body.includes(code) && !body.includes(code.slice(0, 4) + ' ' + code.slice(4)), 'код не виден в запросе');
+  assert.ok(sent.every((b) => !/setup/.test(b)), 'поля setup в открытых запросах нет');
   assert.equal(setup(), null);
   assert.equal(fs.existsSync(file), false);
 
   // Следующим телефонам код не нужен: их разрешает владелец.
   const p2 = await startPhone(base, 'Телефон 2');
-  let res = await p1.call('/api/v1/devices/approve', { ts: Date.now(), pairId: p2.pairId });
+  assert.equal(p2.needSetup, false);
+  res = await p1.call('/api/v1/devices/approve', { ts: Date.now(), pairId: p2.pairId });
   assert.deepEqual(res.body, { ok: true, state: 'waiting' });
   res = await p2.call(CONFIRM, { ts: Date.now(), name: 'Телефон 2' });
   assert.deepEqual(res.body, { ok: true, deviceId: p2.pairId });
 });
 
-test('S1: 5 неверных кодов запирают только этот адрес на 15 минут; владелец с другого адреса входит', async (t) => {
+test('S1: гонка за свободный сервер — подслушавший подключение без кода его не займёт', async (t) => {
+  const { base, setup } = await tempServer(t, { loopback: () => true, trustProxy: 'loopback' });
+  const owner = { 'X-Forwarded-For': '192.168.0.20', 'X-Forwarded-Proto': 'https' };
+  const sniffer = { 'X-Forwarded-For': '192.168.0.66', 'X-Forwarded-Proto': 'https' };
+  const mine = await startPhone(base, 'Телефон 1', owner);
+  // Подслушавший видит pair/start владельца (кода в нём нет) и заявку с кодом сверки в state; он подключает свой телефон
+  // и первым жмёт «Коды совпадают» — без кода настройки это не работает, его заявка сгорает.
+  const st = await (await fetch(base + '/api/v1/state', { headers: sniffer })).json();
+  assert.deepEqual(st.pending.map((x) => x.pairId), [mine.pairId]);
+  const evil = await startPhone(base, 'Телефон 1', sniffer);
+  let res = await evil.call(CONFIRM, { ts: Date.now(), name: 'Телефон 1' }, sniffer);
+  assert.equal(res.status, 403);
+  assert.deepEqual(res.body, { error: 'setup_required' });
+  res = await evil.call(CONFIRM, { ts: Date.now(), name: 'Телефон 1', setup: '12345678' }, sniffer);
+  assert.equal(res.status, 410, 'сгоревшая заявка');
+  // Чужую заявку подтвердить нельзя: ключа K у подслушавшего нет.
+  res = await phoneClient(base, mine.pairId, evil.k).call(CONFIRM, { ts: Date.now(), name: 'x', setup: '12345678' }, sniffer);
+  assert.equal(res.status, 401);
+  // Владелец с кодом подключается.
+  res = await mine.call(CONFIRM, { ts: Date.now(), name: 'Телефон 1', setup: setup() }, owner);
+  assert.deepEqual(res.body, { ok: true, deviceId: mine.pairId });
+});
+
+test('S1: 5 неверных кодов в pair/confirm запирают только этот адрес на 15 минут; владелец с другого адреса входит', async (t) => {
   // Доверенный прокси на этой машине: адрес клиента берётся из X-Forwarded-For — так «меняем» адрес в тесте.
   const { base, setup } = await tempServer(t, { loopback: () => true, trustProxy: 'loopback' });
   const code = setup();
   const wrong = code === '00000000' ? '00000001' : '00000000';
-  const start = (setupValue, from) => postTo(base, '/api/v1/pair/start', { commit: commit(), name: 'Телефон 1', setup: setupValue },
-    { 'X-Forwarded-For': from, 'X-Forwarded-Proto': 'https' });
-  for (let i = 0; i < SETUP_IP_TRIES; i++) assert.deepEqual(await (await start(wrong, '192.168.0.66')).json(), { error: 'setup_wrong' });
-  let r = await start(code, '192.168.0.66');
-  assert.deepEqual(await r.json(), { error: 'setup_wrong' }, 'запертый адрес получает setup_wrong даже с верным кодом');
+  const attempt = async (value, from) => {
+    const headers = { 'X-Forwarded-For': from, 'X-Forwarded-Proto': 'https' };
+    const p = await startPhone(base, 'Телефон 1', headers);
+    return p.call(CONFIRM, { ts: Date.now(), name: 'Телефон 1', setup: value }, headers);
+  };
+  for (let i = 0; i < SETUP_IP_TRIES; i++) assert.deepEqual((await attempt(wrong, '192.168.0.66')).body, { error: 'setup_wrong' });
+  let res = await attempt(code, '192.168.0.66');
+  assert.deepEqual(res.body, { error: 'setup_wrong' }, 'запертый адрес получает setup_wrong даже с верным кодом');
   assert.equal(setup(), code, 'неверные попытки код не меняют');
-  r = await start(code, '192.168.0.20');
-  assert.equal(r.status, 200, 'владелец со своего адреса подключается');
+  res = await attempt(code, '192.168.0.20');
+  assert.equal(res.status, 200, 'владелец со своего адреса подключается');
 });
 
 test('S1: счётчик попыток — по адресу (IPv6 — по /64), пауза 15 минут, общий предел — только «подождите»', () => {
@@ -93,17 +141,21 @@ test('S1: счётчик попыток — по адресу (IPv6 — по /64
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('S1: SETUP_FROM — первый телефон только из заданных сетей', async (t) => {
+test('S1: SETUP_FROM — первый телефон только из заданных сетей (и при pair/start, и при pair/confirm)', async (t) => {
   const { base, setup } = await tempServer(t, { loopback: () => true, trustProxy: 'loopback', setupFrom: ['192.168.0.0/24', 'fd00::/8'] });
-  const start = (from) => postTo(base, '/api/v1/pair/start', { commit: commit(), name: 'Телефон 1', setup: setup() },
-    { 'X-Forwarded-For': from, 'X-Forwarded-Proto': 'https' });
+  const via = (from) => ({ 'X-Forwarded-For': from, 'X-Forwarded-Proto': 'https' });
+  const start = (from) => postTo(base, '/api/v1/pair/start', { commit: commit(), name: 'Телефон 1' }, via(from));
   let r = await start('10.0.0.5');
   assert.equal(r.status, 403);
   assert.deepEqual(await r.json(), { error: 'setup_from' });
-  r = await start('192.168.0.20');
-  assert.equal(r.status, 200);
   r = await start('fd00::5');
   assert.equal(r.status, 200);
+  // Начал из разрешённой сети, подтверждает из чужой — отказ, заявка сгорает.
+  const p = await startPhone(base, 'Телефон 1', via('192.168.0.20'));
+  let res = await p.call(CONFIRM, { ts: Date.now(), name: 'Телефон 1', setup: setup() }, via('10.0.0.5'));
+  assert.equal(res.status, 403);
+  assert.deepEqual(res.body, { error: 'setup_from' });
+  await pairPhone(base, 'Телефон 1', setup(), via('192.168.0.20'));
 });
 
 test('S1: код настройки появляется при старте пустого сервера и после удаления последнего телефона', async (t) => {
@@ -113,8 +165,8 @@ test('S1: код настройки появляется при старте п�
   const res = await p1.call('/api/v1/unpair', { ts: Date.now() });
   assert.deepEqual(res.body, { ok: true });
   assert.match(setup(), /^\d{8}$/);
-  const r = await postTo(base, '/api/v1/pair/start', { commit: commit(), name: 'Телефон 2' });
-  assert.deepEqual(await r.json(), { error: 'setup_required' });
+  const p2 = await startPhone(base, 'Телефон 2');
+  assert.equal(p2.needSetup, true, 'сервер снова свободен: нужен код');
 });
 
 // ---------- S2: браузер только по HTTPS ----------
@@ -236,8 +288,7 @@ test('S2: встроенный TLS — страница из сети откры
   assert.equal(r.status, 200);
   r = await httpsRequest(base, '/api/v1/state');
   assert.equal(r.status, 200);
-  const code = setup();
-  r = await httpsRequest(base, '/api/v1/pair/start', { method: 'POST', headers: JSON_H, body: JSON.stringify({ commit: commit(), name: 'Телефон 1', setup: code }) });
+  r = await httpsRequest(base, '/api/v1/pair/start', { method: 'POST', headers: JSON_H, body: JSON.stringify({ commit: commit(), name: 'Телефон 1' }) });
   assert.equal(r.status, 200, 'телефон может и по HTTPS');
 });
 
@@ -304,7 +355,7 @@ test('S5: себя отключает любой телефон, чужие — 
 
 test('S6: pair/* — только JSON и не с чужих сайтов; без опознания тело до 8 КБ', async (t) => {
   const { base, setup } = await tempServer(t);
-  const body = JSON.stringify({ commit: commit(), name: 'Телефон 1', setup: setup() });
+  const body = JSON.stringify({ commit: commit(), name: 'Телефон 1' });
   for (const p of ['/api/v1/pair/start', '/api/v1/pair/reveal', CONFIRM]) {
     let r = await fetch(base + p, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body });
     assert.equal(r.status, 415, p + ': text/plain');
@@ -512,7 +563,7 @@ test('DNS rebinding: IP и localhost — всегда; без ALLOWED_HOSTS — 
   for (const name of ['nas.local', 'server.home.arpa:8790', 'box.lan', 'pc.internal', 'server.example.ts.net']) {
     assert.equal(await withHost(name, '/api/v1/state'), 200, name);
   }
-  const body = JSON.stringify({ commit: commit(), name: 'Телефон 1', setup: setup() });
+  const body = JSON.stringify({ commit: commit(), name: 'Телефон 1' });
   assert.equal(await withHost('attacker.example', '/api/v1/pair/start', 'POST', body), 421, 'pair/* с чужим именем');
   assert.equal(await withHost('attacker.example', '/'), 421);
   assert.equal(await withHost('attacker.example', '/logos/logos/x.png'), 421);

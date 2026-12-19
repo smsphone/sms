@@ -16,6 +16,7 @@ import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.KeyAgreement
 import javax.crypto.Mac
+import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
@@ -95,6 +96,27 @@ object PcCrypto {
             init(Cipher.ENCRYPT_MODE, SecretKeySpec(k, "AES"), GCMParameterSpec(128, nonce)); updateAAD(aad.toByteArray())
         }.doFinal(plain)
         return Sealed(b64(nonce), b64(c))
+    }
+
+    private val WRAP_AAD = "phonepc1 local key".toByteArray()
+
+    /**
+     * Зашифровать ключ связи для хранения на телефоне: «b64url(iv).b64url(шифротекст||тег)», AES-GCM.
+     * IV выбирает сам шифр: ключ из Android Keystore свой IV задать не даёт.
+     */
+    fun wrap(key: SecretKey, plain: ByteArray): String {
+        val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key); updateAAD(WRAP_AAD) }
+        val ct = c.doFinal(plain)
+        return b64(c.iv) + "." + b64(ct)
+    }
+
+    /** Обратное к wrap; чужой ключ, повреждение или подмена — исключение. */
+    fun unwrap(key: SecretKey, s: String): ByteArray {
+        val parts = s.split('.')
+        require(parts.size == 2) { "bad wrapped key" }
+        return Cipher.getInstance("AES/GCM/NoPadding").apply {
+            init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, unb64(parts[0]))); updateAAD(WRAP_AAD)
+        }.doFinal(unb64(parts[1]))
     }
 
     /** Расшифровать; неверный ключ, AAD или подмена — исключение. */
