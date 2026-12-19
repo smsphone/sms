@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -196,7 +198,8 @@ fun SettingsScreen(onBack: () -> Unit, onPc: () -> Unit, onUpdates: () -> Unit) 
                     leadingContent = { Icon(Icons.Outlined.Computer, null) },
                     headlineContent = { Text("Компьютер") },
                     supportingContent = { Text(when {
-                        !pc.linked -> "SMS и звонки на экране ПК через свой сервер"
+                        // Не подключено, но есть ошибка — это «ключ потерян, подключите заново».
+                        !pc.linked -> pc.lastError ?: "SMS и звонки на экране ПК через свой сервер"
                         pc.lastError != null -> "Нет связи: " + pc.lastError
                         else -> "Подключено" + (if (pc.queued > 0) " · ждут отправки: ${pc.queued}" else "")
                     }) },
@@ -334,10 +337,23 @@ private fun SettingsBackupRows() {
         )
     }
     pending?.let { b ->
+        val current = Graph.settingsState.collectAsStateWithLifecycle().value ?: AppSettings()
         AlertDialog(
             onDismissRequest = { pending = null },
             title = { Text("Заменить текущие настройки?") },
-            text = { Text(SmsBackupFormat.summary(b).joinToString("\n") { "• $it" } + "\n\nТо, чего нет в файле, останется как есть.") },
+            text = {
+                // Список доверенных может быть длинным: окно прокручивается, кнопки остаются на месте.
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(SmsBackupFormat.summary(b).joinToString("\n") { "• $it" } + "\n\nТо, чего нет в файле, останется как есть.")
+                    val trusted = SmsBackupFormat.trusted(b)
+                    // Доверенный отправитель считается банком: его SMS не уйдут в спам. Человек должен видеть, кто это.
+                    if (trusted.isNotEmpty()) Text("Доверенные отправители («мой банк»): " + trusted.joinToString(", "))
+                    if (SmsBackupFormat.enablesLockScreenText(b, current)) Text(
+                        "Внимание: включится показ текста SMS на экране блокировки. Коды и сообщения банков сможет прочитать любой, кто возьмёт телефон.",
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            },
             confirmButton = {
                 TextButton(onClick = {
                     pending = null; busy = true

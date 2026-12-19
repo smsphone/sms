@@ -12,9 +12,15 @@ import org.json.JSONObject
 /**
  * Переписка для зеркала на сервере (формат Msg в pc-bridge/PROTOCOL.md): SMS читаются из системы напрямую
  * и размечаются тем же разбором, что и экраны приложения (отправитель, банк, код, спам).
+ * Выключены «Коды подтверждения» или «Спам и реклама» — текст таких SMS на сервер не уходит, вместо него заглушка.
  */
 internal object PcMirror {
     private const val NOT_DRAFT = "${Sms.TYPE} != ${Sms.MESSAGE_TYPE_DRAFT}"
+    const val CODE_HIDDEN = "Код скрыт: выключено в настройках"
+    const val SPAM_HIDDEN = "Спам скрыт: выключено в настройках"
+
+    /** Что скрыто в зеркале: при смене индекс выгрузки не годится, переписка выгружается заново. */
+    fun view(p: PcPrefs): String = "codes=${p.codes};spam=${p.spam}"
 
     fun typeName(t: Int) = when (t) {
         Sms.MESSAGE_TYPE_INBOX -> "in"; Sms.MESSAGE_TYPE_SENT -> "out"; Sms.MESSAGE_TYPE_OUTBOX -> "outbox"
@@ -30,8 +36,8 @@ internal object PcMirror {
         return out
     }
 
-    /** Выбранные сообщения целиком. */
-    suspend fun messages(ctx: Context, mids: List<String>): JSONArray {
+    /** Выбранные сообщения целиком; p — что отправлять на компьютер (коды, спам). */
+    suspend fun messages(ctx: Context, mids: List<String>, p: PcPrefs): JSONArray {
         val out = JSONArray()
         val ids = mids.mapNotNull { it.toLongOrNull() }
         if (ids.isEmpty()) return out
@@ -49,12 +55,17 @@ internal object PcMirror {
                 val info = senders.getOrPut(m.address) { repo.identify(m.address, prefs) }
                 val v = if (m.incoming) repo.verdict(m.id, m.body, info, s, overrides) else Verdict.NONE
                 val bank = info.official?.bank ?: info.bank?.title
+                val tag = if (m.incoming) PcEvents.tag(v, info) else null
+                val hideCode = !p.codes && (tag == "code" || v.code != null)
+                val hideSpam = !p.spam && tag == "spam"
+                val body = when { hideCode -> CODE_HIDDEN; hideSpam -> SPAM_HIDDEN; else -> m.body }
                 out.put(JSONObject().apply {
                     put("mid", m.id.toString()); put("thread", m.threadId); put("address", m.address)
-                    put("name", PcEvents.name(info) ?: JSONObject.NULL); put("body", m.body); put("at", m.date)
+                    put("name", PcEvents.name(info) ?: JSONObject.NULL); put("body", body); put("at", m.date)
                     put("type", typeName(m.type)); put("read", m.read); put("sim", if (m.subId >= 0) m.subId else JSONObject.NULL)
-                    put("tag", (if (m.incoming) PcEvents.tag(v, info) else null) ?: JSONObject.NULL)
-                    put("code", v.code ?: JSONObject.NULL)
+                    put("tag", tag ?: JSONObject.NULL)
+                    // Коды выключены — поля code нет совсем.
+                    if (!hideCode) put("code", v.code ?: JSONObject.NULL)
                     put("note", (if (m.incoming && bank != null) "известный отправитель: $bank" else null) ?: JSONObject.NULL)
                     put("logo", PcEvents.logo(info) ?: JSONObject.NULL)
                 })

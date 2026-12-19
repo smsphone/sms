@@ -138,6 +138,13 @@ object SmsBackupFormat {
         b.looks?.let { add("Иконки и цвета отправителей: " + it.size) }
     }
 
+    /** Доверенные отправители («Это мой банк») из файла: адреса по алфавиту. */
+    fun trusted(b: SmsBackup): List<String> = b.senders.orEmpty().filterValues { it.trusted }.keys.sorted()
+
+    /** Импорт включит показ текста SMS на экране блокировки (сейчас выключен). */
+    fun enablesLockScreenText(b: SmsBackup, current: AppSettings): Boolean =
+        !current.lockScreenPreview && b.settings?.applyTo(current)?.lockScreenPreview == true
+
     /**
      * Оформление после импорта: записи из файла заменяют текущие. Фото в файл не входят,
      * поэтому своё фото отправителя остаётся, если в файле для него нет значка или эмодзи.

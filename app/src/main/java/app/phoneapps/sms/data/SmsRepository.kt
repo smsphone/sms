@@ -224,7 +224,7 @@ class SmsRepository(
         val uri = ctx.contentResolver.insert(Sms.Outbox.CONTENT_URI, values) ?: error("Не удалось сохранить сообщение")
         try {
             val sm = smsManager(subId)
-            val parts = try { sm.divideMessage(text) } catch (e: SecurityException) { SmsSplit.parts(text) }
+            val parts = divide(sm, text)
             val intents = ArrayList<PendingIntent>(parts.size)
             parts.indices.forEach { i ->
                 val it = Intent(ctx, SmsStatusReceiver::class.java)
@@ -245,6 +245,12 @@ class SmsRepository(
         requestRefresh()
         ContentUris.parseId(uri)
     }
+
+    /** Части SMS ровно так, как их разделит send (для пределов команд с ПК). */
+    fun divide(text: String, subId: Int = -1): ArrayList<String> = divide(smsManager(subId), text)
+
+    /** На Pixel divideMessage для кириллицы без READ_PHONE_STATE падает с SecurityException — тогда делим сами (SmsSplit). */
+    private fun divide(sm: SmsManager, text: String): ArrayList<String> = try { sm.divideMessage(text) } catch (e: SecurityException) { SmsSplit.parts(text) }
 
     fun setType(uri: Uri, type: Int) {
         if (BuildConfig.DEMO) return

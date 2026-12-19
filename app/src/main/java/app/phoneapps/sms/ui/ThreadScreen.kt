@@ -96,7 +96,7 @@ private sealed interface ChatRow {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ThreadScreen(threadId: Long, addressArg: String, initialText: String, autoRead: Boolean = true, onBack: () -> Unit) {
+fun ThreadScreen(threadId: Long, addressArg: String, initialText: String, autoRead: Boolean = true, pastedWarning: Boolean = false, onBack: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     // -1 — диалога ещё нет (открыт ссылкой sms:): системная база создаст его при первой отправке, тогда переключаемся на него.
@@ -217,29 +217,37 @@ fun ThreadScreen(threadId: Long, addressArg: String, initialText: String, autoRe
             )
         },
         bottomBar = {
-            Composer(
-                text = text, onText = { text = it }, enabled = sender?.canReply != false,
-                onSend = {
-                    val t = text.trim()
-                    if (t.isNotEmpty()) {
-                        text = ""
-                        // Пользователь ответил — значит, прочитал.
-                        readOnOpen = true
-                        val newThread = tid < 0
-                        // Отправка живёт в области приложения: уход с экрана её не прервёт.
-                        val app = ctx.applicationContext
-                        Graph.scope.launch {
-                            runCatching { Graph.repo.send(address, t, activeSub(lastSub)) }
-                                .onFailure { e -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { Toast.makeText(app, "Не отправлено: " + (e.message ?: "ошибка"), Toast.LENGTH_LONG).show() } }
-                            // Диалога не было: запись SMS его создала (даже неудачная) — показываем его.
-                            if (newThread) {
-                                val n = runCatching { Graph.repo.threadIdFor(address) }.getOrDefault(-1L)
-                                if (n >= 0) withContext(Dispatchers.Main) { tid = n }
+            Column {
+                // Текст пришёл чужой ссылкой sms: на банк, короткий номер или буквенное имя — пусть человек проверит, прежде чем отправить.
+                if (pastedWarning && text.isNotEmpty()) Surface(color = MaterialTheme.colorScheme.errorContainer, contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.fillMaxWidth()) {
+                    Text("Текст вставлен другим приложением или сайтом. Проверьте, кому и что отправляете",
+                        style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
+                }
+                Composer(
+                    text = text, onText = { text = it }, enabled = sender?.canReply != false,
+                    onSend = {
+                        val t = text.trim()
+                        if (t.isNotEmpty()) {
+                            text = ""
+                            // Пользователь ответил — значит, прочитал.
+                            readOnOpen = true
+                            val newThread = tid < 0
+                            // Отправка живёт в области приложения: уход с экрана её не прервёт.
+                            val app = ctx.applicationContext
+                            Graph.scope.launch {
+                                runCatching { Graph.repo.send(address, t, activeSub(lastSub)) }
+                                    .onFailure { e -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { Toast.makeText(app, "Не отправлено: " + (e.message ?: "ошибка"), Toast.LENGTH_LONG).show() } }
+                                // Диалога не было: запись SMS его создала (даже неудачная) — показываем его.
+                                if (newThread) {
+                                    val n = runCatching { Graph.repo.threadIdFor(address) }.getOrDefault(-1L)
+                                    if (n >= 0) withContext(Dispatchers.Main) { tid = n }
+                                }
                             }
                         }
-                    }
-                },
-            )
+                    },
+                )
+            }
         },
     ) { pad ->
         LazyColumn(Modifier.fillMaxSize(), reverseLayout = true, contentPadding = pad) {

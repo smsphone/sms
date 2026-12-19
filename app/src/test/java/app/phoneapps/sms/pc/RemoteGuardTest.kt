@@ -13,8 +13,8 @@ class RemoteGuardTest {
     private val official = """{"banks":[{"bank":"Банк 1","short":["0001"],"phones":["8 800 000-00-01"],"callsFrom":["+7 495 000-00-02"]},{"bank":"Банк 2"}]}"""
     private val phones = RemoteGuard.bankPhones(official)
 
-    private fun reason(address: String, bank: Boolean = false, emergency: Boolean = false, sent: List<Long> = emptyList()) =
-        RemoteGuard.sendReason(address, bank, emergency, phones, sent, now)
+    private fun reason(address: String, bank: Boolean = false, emergency: Boolean = false, sent: List<Long> = emptyList(), parts: Int = 1) =
+        RemoteGuard.sendReason(address, bank, emergency, phones, sent, now, parts)
 
     @Test fun plainNumbers() {
         assertTrue(RemoteGuard.plainNumber("+70000000101"))
@@ -72,6 +72,52 @@ class RemoteGuardTest {
         assertEquals(19, RemoteGuard.recent(old, now).size)
         // Через час окно освобождается.
         assertFalse(RemoteGuard.overLimit(twenty, now + RemoteGuard.HOUR))
+    }
+
+    @Test fun remoteAddresses() {
+        // Цифры Unicode (арабские, полноширинные, математические вне BMP) — в ASCII.
+        val digits = "70000000101"
+        assertEquals("+$digits", RemoteGuard.ascii("+" + digits.map { '\u0660' + (it - '0') }.joinToString("")))
+        assertEquals("+$digits", RemoteGuard.ascii("+" + digits.map { '\uFF10' + (it - '0') }.joinToString("")))
+        assertEquals(digits, RemoteGuard.ascii(digits.map { String(Character.toChars(0x1D7CE + (it - '0'))) }.joinToString("")))
+        assertEquals("SENDER", RemoteGuard.ascii("SENDER"))
+        // С ПК — только номер телефона.
+        assertTrue(RemoteGuard.phoneAddress("+7 (000) 000-01-01"))
+        assertTrue(RemoteGuard.phoneAddress("900"))
+        assertFalse(RemoteGuard.phoneAddress("90"))
+        assertFalse(RemoteGuard.phoneAddress("SENDER"))
+        assertFalse(RemoteGuard.phoneAddress("*100#"))
+        assertFalse(RemoteGuard.phoneAddress("+7\u0660\u0660\u0660"))
+        assertFalse(RemoteGuard.phoneAddress("1".repeat(22)))
+        // Российские номера — без подтверждения, остальные — с ним.
+        assertTrue(RemoteGuard.russian("+70000000101"))
+        assertTrue(RemoteGuard.russian("80000000101"))
+        assertTrue(RemoteGuard.russian("70000000101"))
+        assertFalse(RemoteGuard.russian("+80000000101"))
+        assertFalse(RemoteGuard.russian("+380000000101"))
+        assertFalse(RemoteGuard.russian("0000101"))
+        assertNotNull(reason("+380000000101"))
+        assertNotNull(reason("0000101"))
+    }
+
+    @Test fun partLimits() {
+        val minute = 60_000L
+        assertNull(reason("+70000000101", parts = 3))
+        assertNotNull(reason("+70000000101", parts = 4))
+        // За час: 18 частей уже ушло — ещё 2 можно, 3 — нет.
+        val hour = List(18) { now - it * minute }
+        assertNull(reason("+70000000101", sent = hour, parts = 2))
+        assertNotNull(reason("+70000000101", sent = hour, parts = 3))
+        // За сутки: 58 частей раньше чем час назад — ещё 2 можно, 3 — нет; старше суток не считаются.
+        val day = List(58) { now - RemoteGuard.HOUR - it * 10 * minute }
+        assertNull(reason("+70000000101", sent = day, parts = 2))
+        assertNotNull(reason("+70000000101", sent = day, parts = 3))
+        assertNull(reason("+70000000101", sent = day.map { it - RemoteGuard.DAY }, parts = 3))
+        // Удаление с ПК.
+        assertNotNull(RemoteGuard.deleteReason(wholeThread = true, count = 0, fresh = false))
+        assertNotNull(RemoteGuard.deleteReason(false, 21, false))
+        assertNotNull(RemoteGuard.deleteReason(false, 1, true))
+        assertNull(RemoteGuard.deleteReason(false, 20, false))
     }
 
     @Test fun staleCommands() {

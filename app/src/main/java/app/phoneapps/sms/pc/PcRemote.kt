@@ -21,6 +21,7 @@ import app.phoneapps.sms.BuildConfig
 import app.phoneapps.sms.Graph
 import app.phoneapps.sms.MainActivity
 import app.phoneapps.sms.notify.Notifier
+import app.phoneapps.sms.smart.Senders
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -46,8 +47,9 @@ data class RemoteState(val running: Boolean = false, val online: Boolean = false
 /**
  * Управление с ПК (раздел «Команды с ПК» в pc-bridge/PROTOCOL.md): пока включено, служба держит долгий опрос команд
  * (ответить SMS, удалить, прочитать, позвонить) и выгружает переписку. SMS читаются и пишутся здесь же;
- * звонок начинает «Телефон» (Dialer). SMS на короткие номера, буквенные имена, номера банков и экстренные,
- * SMS сверх 20 за час и любой звонок — только после подтверждения на телефоне (RemoteGuard, RemoteConfirm).
+ * звонок начинает «Телефон» (Dialer). SMS на короткие номера, номера банков, экстренные и не российские номера,
+ * длинные SMS и сверх пределов за час и сутки, любой звонок, удаление чата, больше 20 сообщений или свежего кода
+ * (SMS банка) — только после подтверждения на телефоне (RemoteGuard, RemoteConfirm). Буквенные адреса с ПК не принимаются.
  */
 object PcRemote {
     internal const val CH = "pc_remote"
@@ -190,7 +192,7 @@ class PcRemoteService : Service() {
 
     // ---------- Команды ----------
 
-    /** id выполненных send/call за последний час: повторно выданная сервером команда не выполняется второй раз. */
+    /** id выполненных send/call/delete за последний час: повторно выданная сервером команда не выполняется второй раз. */
     private fun doneBefore(id: String): JSONObject? = runCatching { JSONObject(doneFile.readText()) }.getOrNull()?.optJSONObject(id)
 
     private fun remember(id: String, result: JSONObject) {
@@ -212,48 +214,53 @@ class PcRemoteService : Service() {
                 error("Команда устарела: прошло больше 10 минут")
             when (type) {
                 "send" -> {
-                    val address = a.getString("address").trim(); val text = a.getString("text")
-                    RemoteGuard.checkSend(address, text)?.let { error(it) }
+                    // Цифры Unicode — в ASCII до любых проверок; с ПК принимается только номер телефона.
+                    val raw = RemoteGuard.ascii(a.getString("address")).trim(); val text = a.getString("text")
+                    RemoteGuard.checkSend(raw, text)?.let { error(it) }
+                    val address = RemoteConfirm.normalize(raw) ?: error(RemoteGuard.NOT_PHONE)
                     val sim = a.optInt("sim", -1)
-                    val why = RemoteConfirm.sendReason(this, address)
+                    val parts = RemoteConfirm.parts(text, sim)
+                    val why = RemoteConfirm.sendReason(this, address, parts)
                     if (why != null) {
-                        val asked = RemoteConfirm.ask(this, id, "send", JSONObject().put("address", address).put("text", text).put("sim", sim),
-                            "С ПК: отправить SMS на " + RemoteConfirm.who(address) + "?",
-                            "«" + RemoteGuard.preview(text) + "»\nНужно подтверждение: $why.", "Отправить")
-                        if (!asked) error("Нужно подтверждение на телефоне, но уведомления «Сообщений» выключены")
+                        // В запросе — номер ровно таким, каким он уйдёт в сеть.
+                        val name = RemoteConfirm.who(address).takeIf { it != Senders.technical(address) }
+                        RemoteConfirm.ask(this, id, "send", JSONObject().put("address", address).put("text", text).put("sim", sim),
+                            "С ПК: отправить SMS на $address?",
+                            listOfNotNull(name?.let { "Кому: $it" }, "«" + RemoteGuard.preview(text) + "»",
+                                if (parts > 1) "Частей SMS: $parts" else null, "Нужно подтверждение: $why.").joinToString("\n"), "Отправить")
+                            ?.let { error(it) }
                         res.put("ok", true).put("result", JSONObject().put("needsConfirm", true))
                     } else {
                         val mid = repo.send(address, text, sim)
-                        RemoteConfirm.countSent(this)
+                        RemoteConfirm.countSent(this, parts)
                         RemoteConfirm.sent(this, address, text)
                         res.put("ok", true).put("result", JSONObject().put("mid", mid.toString()))
                     }
                 }
                 "read" -> {
                     val t = a.getLong("thread")
+                    // Свежий код или SMS банка, прочитанные с ПК, человек должен заметить на телефоне.
+                    RemoteConfirm.readAlert(this, t)
                     repo.markRead(t); Notifier.cancel(this, t)
                     res.put("ok", true)
                 }
                 "delete" -> {
-                    val mids = a.optJSONArray("mids")
-                    if (mids != null) {
-                        for (i in 0 until mids.length()) repo.deleteMessage(mids.getString(i).toLong())
-                        Notifier.notifyRemoteInfo(this, "Удалено с ПК: " + RemoteGuard.messages(mids.length()))
-                    } else a.getLong("thread").let { t ->
-                        val (count, address) = threadBrief(t)
-                        repo.deleteThread(t); Notifier.cancel(this, t)
-                        Notifier.notifyRemoteInfo(this, "Удалено с ПК: " + RemoteGuard.messages(count),
-                            "Весь чат" + (address?.let { " с " + RemoteConfirm.who(it) } ?: ""))
+                    // Весь чат, больше 20 сообщений, свежий код или SMS банка — только с подтверждением на телефоне.
+                    val why = RemoteConfirm.deleteReason(this, a)
+                    if (why != null) {
+                        RemoteConfirm.askDelete(this, id, a, why)?.let { error(it) }
+                        res.put("ok", true).put("result", JSONObject().put("needsConfirm", true))
+                    } else {
+                        RemoteConfirm.delete(this, a)
+                        res.put("ok", true)
                     }
-                    res.put("ok", true)
                 }
                 "call" -> {
                     if (!PcLink.state.value.prefs.remoteCalls) error("Звонки с ПК выключены на телефоне")
                     // Любой звонок с ПК — только после подтверждения на телефоне.
                     val number = Dialer.dialable(a.getString("number")) ?: error("Это не номер телефона")
-                    if (!RemoteConfirm.ask(this, id, "call", JSONObject().put("number", number),
-                            "С ПК: позвонить на " + RemoteConfirm.who(number) + "?", "Звонок начнёт «Телефон».", "Позвонить"))
-                        error("Нужно подтверждение на телефоне, но уведомления «Сообщений» выключены")
+                    RemoteConfirm.ask(this, id, "call", JSONObject().put("number", number),
+                        "С ПК: позвонить на " + RemoteConfirm.who(number) + "?", "Звонок начнёт «Телефон».", "Позвонить")?.let { error(it) }
                     res.put("ok", true).put("result", JSONObject().put("needsConfirm", true))
                 }
                 "resync" -> { indexFile.delete(); changes.trySend(Unit); res.put("ok", true) }
@@ -263,24 +270,22 @@ class PcRemoteService : Service() {
         } catch (e: Exception) {
             res.put("ok", false).put("error", RemoteConfirm.errorText(this, e))
         }
-        if (type == "send" || type == "call") remember(id, res)
+        // Повторно выданная сервером команда не выполняется и не спрашивается второй раз.
+        if (type == "send" || type == "call" || type == "delete") remember(id, res)
         synchronized(results) { results.put(res) }
         changes.trySend(Unit)
         // Итог уйдёт со следующим долгим опросом: он начнётся сразу после этой пачки.
     }
-
-    /** Сколько SMS в диалоге и адрес собеседника: для уведомления об удалении с ПК. */
-    private fun threadBrief(threadId: Long): Pair<Int, String?> = runCatching {
-        contentResolver.query(Telephony.Sms.CONTENT_URI, arrayOf(Telephony.Sms.ADDRESS), "${Telephony.Sms.THREAD_ID}=?", arrayOf(threadId.toString()), null)
-            ?.use { c -> c.count to (if (c.moveToFirst()) c.getString(0) else null) }
-    }.getOrNull() ?: (0 to null)
 
     // ---------- Переписка ----------
 
     /** Выгрузить новые, изменённые и удалённые SMS (по сравнению с тем, что уже на сервере). Пустой индекс — полная выгрузка. */
     private suspend fun sync() = syncLock.withLock {
         val dev = PcLink.deviceId() ?: return@withLock
-        val idx = runCatching { JSONObject(indexFile.readText()) }.getOrNull()?.takeIf { it.optString("device") == dev }
+        // Переключатели «Коды подтверждения» и «Спам и реклама» меняют то, что видно на сервере: при смене — полная выгрузка.
+        val prefs = PcLink.state.value.prefs
+        val view = PcMirror.view(prefs)
+        val idx = runCatching { JSONObject(indexFile.readText()) }.getOrNull()?.takeIf { it.optString("device") == dev && it.optString("view") == view }
         val known = idx?.optJSONObject("m") ?: JSONObject()
         val full = idx == null
         val now = PcMirror.brief(this)
@@ -289,13 +294,13 @@ class PcRemoteService : Service() {
         if (!full && changed.isEmpty() && deleted.isEmpty()) return@withLock
         val chunks = changed.chunked(500).ifEmpty { listOf(emptyList()) }
         for ((n, part) in chunks.withIndex()) {
-            val body = JSONObject().put("reset", full && n == 0).put("messages", PcMirror.messages(this, part)).put("done", n == chunks.size - 1)
+            val body = JSONObject().put("reset", full && n == 0).put("messages", PcMirror.messages(this, part, prefs)).put("done", n == chunks.size - 1)
             if (n == 0) body.put("deleted", JSONArray(deleted))
             PcLink.call("/api/v1/sync/messages", body, readTimeout = 30_000)
             // Индекс обновляем после каждой принятой пачки: обрыв посередине не приведёт к повторной полной выгрузке.
             part.forEach { known.put(it, now[it]) }
             if (n == 0) deleted.forEach { known.remove(it) }
-            indexFile.writeText(JSONObject().put("device", dev).put("m", known).toString())
+            indexFile.writeText(JSONObject().put("device", dev).put("view", view).put("m", known).toString())
         }
         PcRemote._state.value = PcRemote._state.value.copy(lastSync = System.currentTimeMillis(), synced = now.size)
     }

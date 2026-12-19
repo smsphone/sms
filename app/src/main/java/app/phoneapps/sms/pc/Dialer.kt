@@ -10,9 +10,9 @@ import app.phoneapps.sms.data.Peer
  */
 object Dialer {
     private const val AUTHORITY = "app.phoneapps.calls.dial"
-    private val NUMBER = Regex("^\\+?\\d{3,15}$")
+    private val NUMBER = Regex("^\\+?[0-9]{3,15}$")
 
-    /** Номер для звонка с ПК: без пробелов, скобок и дефисов ровно `^\+?\d{3,15}$`, иначе null (USSD и MMI — нет). */
+    /** Номер для звонка с ПК: без пробелов, скобок и дефисов ровно `^\+?[0-9]{3,15}$`, иначе null (USSD и MMI — нет). */
     fun dialable(raw: String?): String? = raw?.replace(Regex("[\\s()\\-]"), "")?.takeIf { NUMBER.matches(it) }
 
     /** null — звонок начат, иначе текст ошибки для страницы. */

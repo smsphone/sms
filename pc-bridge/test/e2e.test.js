@@ -377,7 +377,7 @@ test('несколько телефонов: одобрение, отклоне�
   assert.deepEqual(Object.keys(dv.devices[0]).sort(), ['color', 'id', 'lastSeen', 'name', 'owner', 'pairedAt']);
   assert.equal(dv.devices[0].owner, true, 'первый телефон — владелец');
   assert.equal(dv.pending.length, 1);
-  assert.deepEqual(dv.pending[0], { pairId: p2.pairId, name: 'Телефон 2', sas: p2.sas, at: dv.pending[0].at, phoneConfirmed: true });
+  assert.deepEqual(dv.pending[0], { pairId: p2.pairId, name: 'Телефон 2', sas: p2.sas, at: dv.pending[0].at, phoneConfirmed: true, ip: '127.0.0.1' });
 
   r = await postTo(base, '/api/v1/devices/approve', { pairId: p2.pairId }, { cookie, 'Sec-Fetch-Site': 'cross-site' });
   assert.equal(r.status, 403);

@@ -114,9 +114,12 @@ private fun Root(incoming: MutableStateFlow<Intent?>) {
     }
 }
 
-/** read = false — не отмечать диалог прочитанным при открытии (открыт чужим приложением или ссылкой). */
-fun threadRoute(threadId: Long, address: String, body: String = "", read: Boolean = true) =
-    "thread/$threadId?address=${Uri.encode(address)}&body=${Uri.encode(body)}&read=$read"
+/**
+ * read = false — не отмечать диалог прочитанным при открытии (открыт чужим приложением или ссылкой).
+ * pasted = true — текст вставлен чужой ссылкой, а получатель — банк, короткий номер или буквенное имя: предупредить над полем ввода.
+ */
+fun threadRoute(threadId: Long, address: String, body: String = "", read: Boolean = true, pasted: Boolean = false) =
+    "thread/$threadId?address=${Uri.encode(address)}&body=${Uri.encode(body)}&read=$read&pasted=$pasted"
 
 @Composable
 private fun AppNav(incoming: MutableStateFlow<Intent?>) {
@@ -144,17 +147,18 @@ private fun AppNav(incoming: MutableStateFlow<Intent?>) {
             )
         }
         composable(
-            "thread/{id}?address={address}&body={body}&read={read}",
+            "thread/{id}?address={address}&body={body}&read={read}&pasted={pasted}",
             arguments = listOf(
                 navArgument("id") { type = NavType.LongType },
                 navArgument("address") { type = NavType.StringType; defaultValue = "" },
                 navArgument("body") { type = NavType.StringType; defaultValue = "" },
                 navArgument("read") { type = NavType.BoolType; defaultValue = true },
+                navArgument("pasted") { type = NavType.BoolType; defaultValue = false },
             ),
         ) { e ->
             val a = e.arguments!!
             ThreadScreen(a.getLong("id"), a.getString("address").orEmpty(), a.getString("body").orEmpty(),
-                autoRead = a.getBoolean("read", true), onBack = { nav.popBackStack() })
+                autoRead = a.getBoolean("read", true), pastedWarning = a.getBoolean("pasted", false), onBack = { nav.popBackStack() })
         }
         composable("new?body={body}", arguments = listOf(navArgument("body") { type = NavType.StringType; defaultValue = "" })) { e ->
             NewMessageScreen(
@@ -188,11 +192,20 @@ private suspend fun handleIntent(ctx: Context, i: Intent, nav: NavHostController
         if (address.isNotEmpty()) {
             // Только уже существующий диалог: новый в системной базе появится, когда пользователь отправит SMS.
             val t = runCatching { existingThread(address) }.getOrDefault(-1L)
-            nav.navigate(threadRoute(t, address, body.ifEmpty { queryBody }, read = false)) { popUpTo("list") }
+            val text = body.ifEmpty { queryBody }
+            val pasted = text.isNotBlank() && withContext(Dispatchers.IO) { riskyRecipient(ctx, address) }
+            nav.navigate(threadRoute(t, address, text, read = false, pasted = pasted)) { popUpTo("list") }
         } else nav.navigate("new?body=${Uri.encode(body)}")
         return
     }
     if (i.action == Intent.ACTION_SEND && body.isNotEmpty()) nav.navigate("new?body=${Uri.encode(body)}")
+}
+
+/** Получатель — банк (реестр, «мой банк», официальный номер банка, похожее на банк имя), короткий номер или буквенное имя. */
+private fun riskyRecipient(ctx: Context, address: String): Boolean {
+    if (Senders.kind(address) != Senders.Kind.PHONE) return true
+    val info = runCatching { Graph.repo.identify(address) }.getOrNull() ?: return true
+    return info.isBank || info.official != null || info.lookalikeOf != null || app.phoneapps.sms.pc.RemoteConfirm.bankPhone(ctx, address)
 }
 
 /** Диалог с этим адресом из снимка переписки или -1. В системной базе ничего не создаёт. */

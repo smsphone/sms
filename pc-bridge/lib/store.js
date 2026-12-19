@@ -3,6 +3,7 @@
 // Всё держим в памяти; объём маленький. Папка — 700, файлы — 600.
 import fs from 'node:fs';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { safeEqual } from './crypto.js';
 import { normLogo } from './logos.js';
 
@@ -12,11 +13,64 @@ export const NONCE_WINDOW = 20 * 60 * 1000;
 const MAX_SESSIONS = 50;
 const SEEN_PERSIST = 10 * 60 * 1000;
 export const DEVICE_COLORS = 8;
+/**
+ * Предел ленты одного телефона (как у зеркала переписки): событий и байт (JSON). Сверх него удаляются самые старые
+ * события этого телефона — сразу до 90 % предела, чтобы файл не переписывался на каждое новое событие.
+ */
+export const EVENTS_MAX_PER_DEVICE = 50000;
+export const EVENTS_MAX_BYTES = 64 * 1024 * 1024;
+const TRIM_TO = 0.9;
+/** Строка events.jsonl длиннее этого — испорчена (событие телефона после нормализации намного короче): пропускаем. */
+const LINE_MAX = 256 * 1024;
+const READ_CHUNK = 1024 * 1024;
 
 const KINDS = new Set(['sms', 'call', 'missed']);
 /** В ленте ещё события самого сервера (смена владельца); телефон прислать такое не может. */
 const STORED_KINDS = new Set([...KINDS, 'server']);
 const TAGS = new Set(['bank', 'code', 'spam', 'personal', 'service']);
+
+/** Размер события в events.jsonl: JSON и перевод строки. */
+const sizeOf = (ev) => Buffer.byteLength(JSON.stringify(ev)) + 1;
+
+/**
+ * Прочитать из файла не больше max байт с конца (там самые новые строки) порциями и отдать строки в onLine.
+ * Строку, начало которой осталось за пределом, и слишком длинные строки пропускаем. Возвращает true, если что-то пропущено.
+ */
+function readTailLines(file, max, onLine) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const size = fs.fstatSync(fd).size;
+    let pos = Math.max(0, size - max);
+    let skip = false; // пропускаем до ближайшего перевода строки
+    if (pos > 0) {
+      const b = Buffer.alloc(1);
+      fs.readSync(fd, b, 0, 1, pos - 1);
+      skip = b[0] !== 0x0a; // предел пришёлся на середину строки
+    }
+    let cut = pos > 0;
+    const dec = new StringDecoder('utf8');
+    const buf = Buffer.alloc(READ_CHUNK);
+    let rest = '';
+    for (;;) {
+      const n = fs.readSync(fd, buf, 0, buf.length, pos);
+      if (n <= 0) break;
+      pos += n;
+      const parts = (rest + dec.write(buf.subarray(0, n))).split('\n');
+      rest = parts.pop();
+      for (const line of parts) {
+        if (skip) { skip = false; continue; }
+        if (line.length > LINE_MAX) { cut = true; continue; }
+        onLine(line);
+      }
+      if (rest.length > LINE_MAX) { rest = ''; skip = true; cut = true; }
+    }
+    rest += dec.end();
+    if (rest && !skip) onLine(rest);
+    return cut;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
 
 function str(v, max) {
   if (typeof v !== 'string') return null;
@@ -62,7 +116,14 @@ function emptyState() {
 }
 
 export class Store {
-  constructor(dataDir) {
+  /**
+   * maxEvents, maxEventBytes — предел ленты одного телефона; maxFileBytes — сколько читать с конца events.jsonl при загрузке
+   * (по умолчанию — предел байт на каждый подключённый телефон и ещё один на события сервера и удалённых телефонов).
+   */
+  constructor(dataDir, { maxEvents = EVENTS_MAX_PER_DEVICE, maxEventBytes = EVENTS_MAX_BYTES, maxFileBytes = null } = {}) {
+    this.maxEvents = maxEvents;
+    this.maxEventBytes = maxEventBytes;
+    this.maxFileBytes = maxFileBytes;
     this.dir = path.resolve(dataDir);
     this.statePath = path.join(this.dir, 'state.json');
     this.eventsPath = path.join(this.dir, 'events.jsonl');
@@ -71,6 +132,9 @@ export class Store {
     this.events = []; // по возрастанию at
     this.byId = new Map(); // eventKey(ev) → ev: повтор — тот же id от того же телефона
     this.nonces = new Map(); // hex → время
+    this.usage = new Map(); // телефон ('' — сервер) → {n, bytes}: сколько событий и байт у него в ленте
+    this.sizes = new WeakMap(); // событие → размер в events.jsonl (чтобы не считать заново)
+    this.onTrim = null; // (device, n) — удалены старые события телефона сверх предела
   }
 
   load() {
@@ -112,16 +176,21 @@ export class Store {
 
     let dirty = false;
     if (fs.existsSync(this.eventsPath)) {
-      for (const line of fs.readFileSync(this.eventsPath, 'utf8').split('\n')) {
-        if (!line.trim()) continue;
+      // Весь файл в память не читаем: только хвост в пределах ленты (огромный или чужой файл не съест память сервера).
+      const max = this.maxFileBytes ?? (this.state.devices.length + 1) * this.maxEventBytes;
+      const cut = readTailLines(this.eventsPath, max, (line) => {
+        if (!line.trim()) return;
         let ev = null;
         try { ev = normalizeStored(JSON.parse(line)); } catch { /* битая строка */ }
         if (ev && migrated && !ev.device) { ev.device = migrated.id; ev.deviceName = migrated.name; dirty = true; }
-        if (!ev || this.byId.has(eventKey(ev))) { dirty = true; continue; }
+        if (!ev || this.byId.has(eventKey(ev))) { dirty = true; return; }
         this.byId.set(eventKey(ev), ev);
         this.events.push(ev);
-      }
+        this.account(ev, 1);
+      });
+      if (cut) dirty = true;
       this.events.sort((a, b) => a.at - b.at);
+      if (this.trim([...this.usage.keys()]).size) dirty = true;
     }
     if (dirty) this.rewriteEvents();
 
@@ -311,6 +380,62 @@ export class Store {
 
   // ---------- события ----------
 
+  /** Учесть событие в счётчиках его телефона: sign = 1 — добавлено, -1 — удалено. */
+  account(ev, sign) {
+    const key = ev.device || '';
+    let size = this.sizes.get(ev);
+    if (size === undefined) { size = sizeOf(ev); this.sizes.set(ev, size); }
+    const u = this.usage.get(key) || { n: 0, bytes: 0 };
+    u.n += sign;
+    u.bytes += sign * size;
+    if (u.n > 0) this.usage.set(key, u); else this.usage.delete(key);
+  }
+
+  /** Сколько событий и байт у телефона в ленте (null — события сервера). */
+  usageOf(device) {
+    const u = this.usage.get(device || '');
+    return u ? { n: u.n, bytes: u.bytes } : { n: 0, bytes: 0 };
+  }
+
+  /**
+   * Телефоны из keys, вышедшие за предел, теряют самые старые события — до 90 % предела. Возвращает Set удалённых
+   * (файл не переписывает: это делает вызывающий).
+   */
+  trim(keys) {
+    const need = new Map(); // телефон → {n, bytes}: сколько ещё удалить
+    for (const key of keys) {
+      const u = this.usage.get(key);
+      if (!u || (u.n <= this.maxEvents && u.bytes <= this.maxEventBytes)) continue;
+      need.set(key, {
+        n: u.n > this.maxEvents ? u.n - Math.floor(this.maxEvents * TRIM_TO) : 0,
+        bytes: u.bytes > this.maxEventBytes ? u.bytes - Math.floor(this.maxEventBytes * TRIM_TO) : 0,
+      });
+    }
+    const gone = new Set();
+    if (!need.size) return gone;
+    for (const ev of this.events) { // по возрастанию at: сначала самые старые
+      const key = ev.device || '';
+      const x = need.get(key);
+      if (!x) continue;
+      gone.add(ev);
+      x.n--;
+      x.bytes -= this.sizes.get(ev);
+      if (x.n <= 0 && x.bytes <= 0) {
+        need.delete(key);
+        if (!need.size) break;
+      }
+    }
+    this.events = this.events.filter((e) => !gone.has(e));
+    const per = new Map();
+    for (const e of gone) {
+      this.byId.delete(eventKey(e));
+      this.account(e, -1);
+      per.set(e.device || '', (per.get(e.device || '') || 0) + 1);
+    }
+    if (this.onTrim) for (const [device, n] of per) this.onTrim(device || null, n);
+    return gone;
+  }
+
   /** Добавить нормализованные события; возвращает только новые (повтор — тот же id от того же телефона — пропускается). */
   addEvents(list) {
     const added = [];
@@ -321,14 +446,18 @@ export class Store {
       added.push(ev);
     }
     if (!added.length) return added;
-    fs.appendFileSync(this.eventsPath, added.map((e) => JSON.stringify(e) + '\n').join(''), { mode: 0o600 });
     for (const ev of added) {
       // Вставка с сохранением порядка по at (обычно в конец).
       let i = this.events.length;
       while (i > 0 && this.events[i - 1].at > ev.at) i--;
       this.events.splice(i, 0, ev);
+      this.account(ev, 1);
     }
-    return added;
+    // Телефон вышел за предел — его самые старые события удаляются, и файл переписывается целиком.
+    const gone = this.trim(new Set(added.map((e) => e.device || '')));
+    if (gone.size) this.rewriteEvents();
+    else fs.appendFileSync(this.eventsPath, added.map((e) => JSON.stringify(e) + '\n').join(''), { mode: 0o600 });
+    return gone.size ? added.filter((e) => !gone.has(e)) : added;
   }
 
   /** Сначала новые; before — строго раньше этого at; allow(ev) — какие события видны (по умолчанию все). */
@@ -347,7 +476,7 @@ export class Store {
   deleteEvent(id, allow = () => true) {
     const gone = this.events.filter((e) => e.id === id && allow(e));
     if (!gone.length) return 0;
-    for (const e of gone) this.byId.delete(eventKey(e));
+    for (const e of gone) { this.byId.delete(eventKey(e)); this.account(e, -1); }
     this.events = this.events.filter((e) => !gone.includes(e));
     this.rewriteEvents();
     return gone.length;
@@ -357,6 +486,7 @@ export class Store {
     const n = this.events.length;
     this.events = [];
     this.byId.clear();
+    this.usage.clear();
     this.rewriteEvents();
     return n;
   }
@@ -369,7 +499,7 @@ export class Store {
     const keep = this.events.filter((e) => e.at >= cutoff);
     const removed = this.events.length - keep.length;
     if (removed) {
-      for (const e of this.events) if (e.at < cutoff) this.byId.delete(eventKey(e));
+      for (const e of this.events) if (e.at < cutoff) { this.byId.delete(eventKey(e)); this.account(e, -1); }
       this.events = keep;
       this.rewriteEvents();
     }

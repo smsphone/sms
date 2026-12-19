@@ -135,8 +135,11 @@ function showLogin(gen, st) {
           if (gen !== viewGen) return;
           if (e.code === 'not_paired') { refresh(); return; }
           errEl.hidden = false;
-          errEl.textContent = e.code === 'rate' ? 'Слишком много попыток. Подождите минуту.' : 'Сервер недоступен, пробуем снова…';
-          await sleep(e.code === 'rate' ? 60000 : 3000);
+          // rate — много попыток с этого адреса, busy — на сервере слишком много незавершённых входов.
+          const wait = e.code === 'rate' || e.code === 'busy';
+          errEl.textContent = e.code === 'rate' ? 'Слишком много попыток. Подождите минуту.'
+            : e.code === 'busy' ? 'Сервер занят входами других браузеров. Подождите минуту.' : 'Сервер недоступен, пробуем снова…';
+          await sleep(wait ? 60000 : 3000);
           if (gen !== viewGen) return;
         }
       }
@@ -239,7 +242,7 @@ class Feed {
     this.ring = null; // {ev, until}
     this.devices = []; // [{id, name, pairedAt, lastSeen, color}]
     this.devMap = new Map();
-    this.pending = []; // [{pairId, name, sas, at, phoneConfirmed}]
+    this.pending = []; // [{pairId, name, sas, at, phoneConfirmed, ip}]
     this.deviceFilter = 'all';
     this.phones = null; // открытый диалог «Телефоны»
     this.es = null;
@@ -701,7 +704,7 @@ class Feed {
       h('span', { class: 'np-icon' }, icon('phone', 'icon lg')),
       h('div', { class: 'np-text' },
         h('div', { class: 'np-title', text: `Новый телефон «${p.name}» просит подключиться — код ${groupCode(p.sas)}` }),
-        h('div', { class: 'small np-hint', text: 'Разрешайте, только если код совпадает с кодом на экране нового телефона.' })),
+        h('div', { class: 'small np-hint', text: `Адрес заявки: ${p.ip || 'неизвестен'}. Разрешайте, только если код совпадает с кодом на экране нового телефона.` })),
       this.pendingActions(p),
     )));
   }
@@ -778,6 +781,7 @@ class Feed {
       }
       pendList.replaceChildren(...this.pending.map((p) => h('div', { class: 'pend-row' },
         h('div', { class: 'dev-name', text: p.name }),
+        h('div', { class: 'muted small', text: `адрес ${p.ip || 'неизвестен'}` }),
         h('div', { class: 'big-code small-code', text: groupCode(p.sas) }),
         h('div', { class: 'muted small', text: p.phoneConfirmed ? 'Коды совпадают? Тогда разрешите.' : 'ждёт подтверждения на новом телефоне' }),
         h('div', { class: 'np-actions' },

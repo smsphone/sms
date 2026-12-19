@@ -92,6 +92,12 @@ fun PcScreen(onBack: () -> Unit) {
             }
         }
         if (!st.linked) {
+            // Связь сброшена самим телефоном (ключ потерян или его не удалось защитить): почему нужно подключиться заново.
+            st.lastError?.let { e -> item {
+                Surface(Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth(), shape = MaterialTheme.shapes.large, color = cs.errorContainer) {
+                    Text(e, Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
+                }
+            } }
             item {
                 var lan by remember { mutableStateOf("") }
                 var vpn by remember { mutableStateOf("") }

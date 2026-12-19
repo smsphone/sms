@@ -28,7 +28,7 @@ object Notifier {
     const val CH_MSG = "messages"
     const val CH_SPAM = "spam"
     const val CH_MMS = "mms"
-    /** Подтверждение отправки SMS и звонка с ПК. */
+    /** Подтверждение отправки SMS, звонка и удаления с ПК; заметные предупреждения о действиях с ПК. */
     const val CH_PC_ASK = "pc_ask"
     /** Что сделано с ПК: отправлено, удалено. */
     const val CH_PC_INFO = "pc_info"
@@ -50,7 +50,7 @@ object Notifier {
                 description = "MMS пока не поддерживаются"
             },
             NotificationChannel(CH_PC_ASK, "Подтверждение действий с ПК", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "Отправка SMS на короткие номера и номера банков, звонки — только после подтверждения"
+                description = "Опасные SMS, звонки и удаление с ПК — только после подтверждения"
             },
             NotificationChannel(CH_PC_INFO, "Действия с ПК", NotificationManager.IMPORTANCE_LOW).apply {
                 description = "Что отправлено или удалено с компьютера"
@@ -238,7 +238,7 @@ object Notifier {
     /** Номер уведомления запроса: отрицательный, чтобы не совпасть с номерами диалогов. */
     fun remoteAskId(id: String) = -100_000 - (id.hashCode() and 0xffff)
 
-    /** Запрос «С ПК: отправить SMS на …?» / «С ПК: позвонить на …?» с кнопками «да» и «Отклонить». */
+    /** Запрос «С ПК: отправить SMS на …?» / «позвонить …?» / «удалить …?» с кнопками «да» и «Отклонить». Смахнуть — то же, что «Отклонить». */
     fun notifyRemoteAsk(ctx: Context, id: String, title: String, text: String, okLabel: String, ok: PendingIntent, no: PendingIntent, timeoutMs: Long) {
         if (!allowed(ctx)) return
         val b = NotificationCompat.Builder(ctx, CH_PC_ASK)
@@ -257,7 +257,27 @@ object Notifier {
             // Подтвердить можно только на разблокированном телефоне.
             .addAction(NotificationCompat.Action.Builder(0, okLabel, ok).setAuthenticationRequired(true).build())
             .addAction(NotificationCompat.Action.Builder(0, "Отклонить", no).build())
+            .setDeleteIntent(no)
         runCatching { NotificationManagerCompat.from(ctx).notify(remoteAskId(id), b.build()) }
+    }
+
+    /**
+     * Заметное уведомление в канале подтверждений (без кнопок): «С ПК отмечено прочитанным: …», «Разблокируйте телефон…».
+     * secret = false — текст можно показать и на заблокированном экране. id — одно и то же заменяет прежнее.
+     */
+    fun notifyRemoteAlert(ctx: Context, title: String, text: String? = null, secret: Boolean = true, id: Int = -10 - Math.floorMod(infoSeq.getAndIncrement(), 50)) {
+        if (!allowed(ctx)) return
+        val b = NotificationCompat.Builder(ctx, CH_PC_ASK)
+            .setSmallIcon(R.drawable.ic_stat_msg)
+            .setContentTitle(title)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setVisibility(if (secret) NotificationCompat.VISIBILITY_PRIVATE else NotificationCompat.VISIBILITY_PUBLIC)
+        if (secret) b.setPublicVersion(
+            NotificationCompat.Builder(ctx, CH_PC_ASK).setSmallIcon(R.drawable.ic_stat_msg).setContentTitle("Действие с ПК").build(),
+        )
+        if (text != null) b.setContentText(text).setStyle(NotificationCompat.BigTextStyle().bigText(text))
+        runCatching { NotificationManagerCompat.from(ctx).notify(id, b.build()) }
     }
 
     fun cancelRemoteAsk(ctx: Context, id: String) {

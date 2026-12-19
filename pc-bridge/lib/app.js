@@ -27,10 +27,22 @@ const HOUR = 60 * MIN;
 const PAIR_TTL = 10 * MIN;
 const LOGIN_TTL = 5 * MIN;
 const MAX_PENDING = 3;
-/** pair/start в минуту: с одного адреса (IPv6 — с одной сети /64) и со всех вместе. */
+/** pair/start в минуту: с одного адреса (IPv6 — с одной сети /64) и со всех вместе; и в час с одного адреса. */
 const PAIR_START_PER_IP = 10;
 const PAIR_START_ALL = 20;
-const MAX_LOGINS = 50;
+export const PAIR_START_PER_IP_HOUR = 30;
+/** login/start в минуту: с одного адреса (IPv6 — с одной сети /64) и со всех вместе. */
+export const LOGIN_START_PER_IP = 10;
+export const LOGIN_START_ALL = 30;
+/** Действующих заявок на вход: всего (дальше 429 busy, старые не вытесняются) и с одного адреса (новая заменяет самую старую). */
+export const MAX_LOGINS = 50;
+export const LOGINS_PER_IP = 5;
+/**
+ * Зашифрованных запросов телефона в минуту (счёт по id телефона, после проверки подписи). commands/wait — отдельный
+ * счёт: долгий опрос (до 25 с) и выдача команд не должны отнимать место у событий и выгрузки переписки.
+ */
+export const PHONE_PER_MIN = 120;
+export const PHONE_WAIT_PER_MIN = 120;
 const MAX_STREAMS = 32;
 const CLOCK_SKEW = 600000;
 const WAIT_MS = 25000;
@@ -84,10 +96,25 @@ function cleanName(v, fallback = 'Телефон') {
 export function createApp({
   dataDir, publicDir = DEFAULT_PUBLIC, allowedHosts = [], clock = Date.now,
   browserHttp = 'deny', trustProxy = 'off', loopback = fromLoopback, log = console.log, httpsUrl = null,
-  setupFrom = [], bodyIdleMs = BODY_IDLE_MS, offline = false,
+  setupFrom = [], bodyIdleMs = BODY_IDLE_MS, offline = false, limits = {},
 } = {}) {
+  // limits — замена пределов частоты в минуту/час (только для тестов): pairStartPerIp, pairStartAll, pairStartPerIpHour,
+  // loginStartPerIp, loginStartAll, phonePerMin, phoneWaitPerMin.
+  const lim = {
+    pairStartPerIp: PAIR_START_PER_IP, pairStartAll: PAIR_START_ALL, pairStartPerIpHour: PAIR_START_PER_IP_HOUR,
+    loginStartPerIp: LOGIN_START_PER_IP, loginStartAll: LOGIN_START_ALL, phonePerMin: PHONE_PER_MIN, phoneWaitPerMin: PHONE_WAIT_PER_MIN,
+    ...limits,
+  };
   const store = new Store(dataDir);
   store.load();
+  // Лента телефона упёрлась в предел: старые события удалены. Пишем в журнал раз на телефон за запуск.
+  const fullFeeds = new Set();
+  store.onTrim = (device, n) => {
+    if (fullFeeds.has(device)) return;
+    fullFeeds.add(device);
+    const name = deviceById(device)?.name || device || 'сервер';
+    log(`pc-bridge: лента телефона «${name}» достигла предела — удалено старых событий: ${n}`);
+  };
   store.applyRetention();
   const setup = new SetupCode(store.dir, log);
   // offline — tools/devices.js при остановленном сервере: код настройки не создаём, не меняем и не удаляем.
@@ -116,10 +143,18 @@ export function createApp({
   const pending = new Map();
   const logins = new Map(); // sid → {sid, code, expires, approved, waiters:Set, timer}
   const streams = new Set(); // {res, hash}
-  const limitPairStart = new RateLimiter(PAIR_START_PER_IP, MIN);
-  const limitPairStartAll = new RateLimiter(PAIR_START_ALL, MIN);
-  const limitLoginStart = new RateLimiter(10, MIN);
+  const limitPairStart = new RateLimiter(lim.pairStartPerIp, MIN);
+  const limitPairStartAll = new RateLimiter(lim.pairStartAll, MIN);
+  const limitPairStartHour = new RateLimiter(lim.pairStartPerIpHour, HOUR);
+  const limitLoginStart = new RateLimiter(lim.loginStartPerIp, MIN);
+  const limitLoginStartAll = new RateLimiter(lim.loginStartAll, MIN);
   const limitCommands = new RateLimiter(30, MIN); // на сессию
+  const limitPhone = new RateLimiter(lim.phonePerMin, MIN); // на телефон
+  const limitPhoneWait = new RateLimiter(lim.phoneWaitPerMin, MIN); // commands/wait, на телефон
+  /** Запросы телефона, уже учтённые в пределе (при проверке X-Phonepc-Auth до чтения тела). */
+  const phoneCounted = new WeakSet();
+  /** Учесть запрос телефона в его пределе; false — предел исчерпан (429 rate). */
+  const phoneAllowed = (dev, route) => (route === PREFIX + 'commands/wait' ? limitPhoneWait : limitPhone).allow(dev.id);
 
   // ---------- зеркало переписки и очередь команд (по телефону) ----------
 
@@ -240,6 +275,10 @@ export function createApp({
     if (!safeEqualBuf(mac, given)) throw new HttpError(401, 'auth');
     // Подпись верна — значит, это тот телефон: сбитые часы — 409, как и для конверта (а не «подключите заново»).
     if (Math.abs(Date.now() - Number(m[1])) > CLOCK_SKEW) throw new HttpError(409, 'clock');
+    // Предел частоты — после проверки подписи (чужой не потратит место телефона) и до чтения тела. Отклонённый заголовок
+    // не запоминается: телефон может повторить тот же запрос позже.
+    if (!phoneAllowed(dev, route)) throw new HttpError(429, 'rate');
+    phoneCounted.add(req);
     if (!store.rememberNonce('h' + given.toString('hex'))) throw new HttpError(401, 'replay');
     if (length <= SMALL_BODY) return readJson(req, SMALL_BODY);
     if (length > big) throw new HttpError(413, 'too_large');
@@ -296,7 +335,8 @@ export function createApp({
   /** События сервера (смена владельца) видны всем; события телефона — по sessionScope. */
   const eventVisible = (scope) => (ev) => ev.kind === 'server' || inScope(scope, ev.device);
   const deviceView = (d) => ({ id: d.id, name: d.name, pairedAt: d.pairedAt, lastSeen: d.lastSeen || null, color: d.color, owner: isOwner(d) });
-  const pendingView = (x) => ({ pairId: x.pairId, name: x.name, sas: x.sas, at: x.at, phoneConfirmed: !!x.phoneConfirmed });
+  /** ip — адрес, с которого пришёл pair/start: виден браузеру с сессией и подключённым телефонам. */
+  const pendingView = (x) => ({ pairId: x.pairId, name: x.name, sas: x.sas, at: x.at, phoneConfirmed: !!x.phoneConfirmed, ip: x.ip || '' });
 
   function revealedPending() {
     prunePending();
@@ -360,7 +400,7 @@ export function createApp({
     if (!commit || commit.length !== 32) return sendError(res, 400, 'commit');
     const from = ip(req);
     const key = ipKey(from);
-    if (!limitPairStart.allow(key) || !limitPairStartAll.allow('all')) return sendError(res, 429, 'rate');
+    if (!limitPairStart.allow(key) || !limitPairStartHour.allow(key) || !limitPairStartAll.allow('all')) return sendError(res, 429, 'rate');
     const first = !store.devices.length;
     if (first) {
       setup.ensure();
@@ -371,13 +411,17 @@ export function createApp({
     const server = newKeyPair();
     const pairId = randomToken(16);
     pending.set(pairId, {
-      pairId, name: cleanName(body.name), commit, server, at: Date.now(), k: null, sas: null, phoneConfirmed: false, approved: false, first, ipKey: key,
+      pairId, name: cleanName(body.name), commit, server, at: Date.now(), k: null, sas: null, phoneConfirmed: false, approved: false, first, ipKey: key, ip: from,
     });
     // setup: true — сервер свободен, в pair/confirm нужен код настройки.
     sendJson(res, 200, { pairId, serverPub: b64u(server.pub), ...(first ? { setup: true } : {}) });
   }
 
-  /** Шаг 2: телефон раскрывает ключ. Только теперь сервер считает K и код сверки, и заявка становится видна. */
+  /**
+   * Шаг 2: телефон раскрывает ключ. Только теперь сервер считает K и код сверки, и заявка становится видна.
+   * С одного адреса (IPv6 — сети /64) раскрытой бывает только одна заявка: прежняя удаляется (телефон начал заново),
+   * так что один адрес не займёт все места для заявок.
+   */
   async function pairReveal(req, res) {
     sameSiteJson(req);
     const body = await readJson(req, SMALL_BODY);
@@ -393,7 +437,10 @@ export function createApp({
     const wasVisible = !!p.sas;
     p.k = k;
     p.sas = sas;
-    if (!wasVisible) broadcastState();
+    if (!wasVisible) {
+      for (const x of [...pending.values()]) if (x !== p && x.sas && x.ipKey === p.ipKey) pending.delete(x.pairId);
+      broadcastState();
+    }
     sendJson(res, 200, { ok: true });
   }
 
@@ -513,8 +560,11 @@ export function createApp({
 
   // ---------- зашифрованные запросы телефона ----------
 
-  /** Расшифровать конверт и проверить ts и повтор. При ошибке сам отвечает и возвращает null. */
-  function openEnvelope(res, k, route, body) {
+  /**
+   * Расшифровать конверт и проверить ts и повтор. При ошибке сам отвечает и возвращает null.
+   * gate() — предел частоты: проверяется после расшифровки (запрос точно от этого телефона) и до записи nonce.
+   */
+  function openEnvelope(res, k, route, body, gate = null) {
     const plain = open(k, AAD.request(route), body.n, body.c);
     if (!plain) { sendError(res, 401, 'auth'); return null; }
     let msg;
@@ -524,6 +574,7 @@ export function createApp({
       sendError(res, 409, 'clock');
       return null;
     }
+    if (gate && !gate()) { sendError(res, 429, 'rate'); return null; }
     if (!store.rememberNonce(unb64u(body.n).toString('hex'))) { sendError(res, 409, 'replay'); return null; }
     return msg;
   }
@@ -541,7 +592,8 @@ export function createApp({
     const declared = req.headers[DEVICE_HEADER];
     if (typeof declared === 'string' && declared !== dev.id) return sendError(res, 401, 'auth');
     const k = unb64u(dev.key);
-    const msg = openEnvelope(res, k, route, body);
+    // Запрос с X-Phonepc-Auth уже учтён в пределе до чтения тела; без него — здесь.
+    const msg = openEnvelope(res, k, route, body, phoneCounted.has(req) ? null : () => phoneAllowed(dev, route));
     if (!msg) return;
     store.touchDevice(dev);
     const result = await handler(msg, dev, res);
@@ -644,9 +696,10 @@ export function createApp({
       return { ok: true, ua: found.ua, ip: found.ip, at: found.created };
     },
 
-    sessions() {
+    /** Владелец видит все сессии; другой телефон — только те, вход которых подтвердил сам (как в sessions/revoke). */
+    sessions(msg, dev) {
       return {
-        sessions: store.listSessions().map(([hash, x]) => ({
+        sessions: store.listSessions().filter(([, x]) => isOwner(dev) || x.by === dev.id).map(([hash, x]) => ({
           id: hash.slice(0, 16), ua: x.ua || 'Неизвестно', ip: x.ip || '', created: x.created, lastSeen: x.lastSeen || x.created, by: x.by || null,
         })),
       };
@@ -751,16 +804,21 @@ export function createApp({
     browserGuard(req);
     await readJson(req, SMALL_BODY);
     if (!store.devices.length) return sendError(res, 409, 'not_paired');
-    if (!limitLoginStart.allow(ip(req))) return sendError(res, 429, 'rate');
+    const key = ipKey(ip(req));
+    if (!limitLoginStart.allow(key) || !limitLoginStartAll.allow('all')) return sendError(res, 429, 'rate');
     pruneLogins();
-    while (logins.size >= MAX_LOGINS) expireLogin(logins.values().next().value);
+    // С одного адреса — не больше LOGINS_PER_IP: новая заменяет самую старую с того же адреса (страницу открыли заново).
+    const own = [...logins.values()].filter((l) => l.ipKey === key);
+    if (own.length >= LOGINS_PER_IP) expireLogin(own[0]);
+    // Всего мест нет — 429: чужие заявки не вытесняем, иначе поток запусков сбрасывал бы вход, который сейчас подтверждают.
+    if (logins.size >= MAX_LOGINS) return sendError(res, 429, 'busy');
     const active = new Set([...logins.values()].map((l) => l.code));
     let code;
     do { code = randomCode6(); } while (active.has(code));
     const sid = randomToken(16);
     const expires = Date.now() + LOGIN_TTL;
     // Описание браузера и его адрес — их увидит телефон перед подтверждением входа.
-    const login = { sid, code, expires, created: Date.now(), ua: uaSummary(req.headers['user-agent']), ip: ip(req), approved: false, waiters: new Set() };
+    const login = { sid, code, expires, created: Date.now(), ua: uaSummary(req.headers['user-agent']), ip: ip(req), ipKey: key, approved: false, waiters: new Set() };
     login.timer = setTimeout(() => expireLogin(login), LOGIN_TTL);
     login.timer.unref();
     logins.set(sid, login);
@@ -1083,9 +1141,7 @@ export function createApp({
       store.applyRetention();
       store.pruneSessions();
       store.pruneNonces();
-      limitPairStart.prune();
-      limitLoginStart.prune();
-      limitCommands.prune();
+      for (const l of [limitPairStart, limitPairStartAll, limitPairStartHour, limitLoginStart, limitLoginStartAll, limitCommands, limitPhone, limitPhoneWait]) l.prune();
       prunePending();
       pruneLogins();
     }, HOUR));

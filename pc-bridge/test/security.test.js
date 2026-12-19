@@ -732,7 +732,9 @@ test('Не владелец: телефон отзывает только под
   const viaP2 = await browserLogin(base, p2.call);
 
   let res = await p2.call('/api/v1/sessions', { ts: Date.now() });
-  assert.equal(res.body.sessions.length, 2);
+  assert.deepEqual(res.body.sessions.map((s) => s.by), [p2.pairId], 'не владелец видит только сессии, вход которых подтвердил сам');
+  res = await p1.call('/api/v1/sessions', { ts: Date.now() });
+  assert.equal(res.body.sessions.length, 2, 'владелец видит все');
   res = await p2.call('/api/v1/sessions/revoke', { ts: Date.now(), id: res.body.sessions.find((s) => s.by === p1.pairId).id });
   assert.deepEqual(res.body, { ok: true, revoked: 0 }, 'чужую сессию не отозвать');
   res = await p2.call('/api/v1/sessions/revoke', { ts: Date.now(), all: true });

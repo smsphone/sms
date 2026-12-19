@@ -64,6 +64,10 @@ object PcLink {
     private const val TAG = "PcLink"
     private const val JOB_ID = 7301
     private const val KS_ALIAS = "pc_link_key"
+    /** Сколько раз подряд не удалось перенести открытый ключ связи в Keystore. */
+    private const val MIGRATE_FAILS = "key_migrate_fails"
+    /** Ключ связи стёрт или потерян: на экране «Компьютер» до нового подключения. */
+    private const val RELINK = "Ключ связи с компьютером потерян: подключите телефон заново"
     /**
      * Ответ 401 не зашифрован, его может подделать любой в сети. «Подключите заново» показываем, только если сервер
      * отвечает так дольше суток и за это время не было ни одного проверенного ответа.
@@ -129,11 +133,14 @@ object PcLink {
     private fun urls(): List<String> = listOfNotNull(prefs.getString("url_lan", null), prefs.getString("url_vpn", null)).filter { it.isNotEmpty() }
 
     fun setPrefs(p: PcPrefs) {
+        val old = _state.value.prefs
         prefs.edit().putBoolean("p_sms", p.sms).putBoolean("p_codes", p.codes).putBoolean("p_spam", p.spam)
             .putBoolean("p_calls", p.calls).putBoolean("p_missed", p.missed)
             .putBoolean("p_remote", p.remote).putBoolean("p_remote_calls", p.remoteCalls).apply()
         refresh()
         PcRemote.update(app)
+        // Коды и спам в зеркале скрываются или показываются: переписку выгрузить заново (см. PcMirror.view).
+        if (old.codes != p.codes || old.spam != p.spam) PcRemote.resync(app)
     }
 
     /** Второй адрес (через VPN) можно поменять и после подключения. */
@@ -185,7 +192,7 @@ object PcLink {
     private fun putKey(e: SharedPreferences.Editor, k: ByteArray): SharedPreferences.Editor {
         val wrapped = PcCrypto.wrap(keystoreKey(create = true)!!, k)
         keyCache = k.copyOf()
-        return e.putString("key_enc", wrapped).remove("key")
+        return e.putString("key_enc", wrapped).remove("key").remove(MIGRATE_FAILS)
     }
 
     /**
@@ -201,7 +208,7 @@ object PcLink {
                 val ks = runCatching { keystoreKey(create = false) }.getOrElse { Log.w(TAG, "keystore: " + it.javaClass.simpleName); return null }
                 if (ks == null) {
                     Log.w(TAG, "keystore key lost")
-                    prefs.edit().remove("key_enc").remove("device").remove("paired_at").apply()
+                    prefs.edit().remove("key_enc").remove("device").remove("paired_at").putString("last_error", RELINK).apply()
                     refresh()
                     return null
                 }
@@ -209,7 +216,21 @@ object PcLink {
             } else {
                 val plain = prefs.getString("key", null)?.let(PcCrypto::unb64) ?: return null
                 // commit, а не apply: открытый ключ не должен остаться на диске, если процесс сразу завершится.
-                runCatching { putKey(prefs.edit(), plain).commit() }.onFailure { Log.w(TAG, "key migration: " + it.javaClass.simpleName) }
+                val moved = runCatching { putKey(prefs.edit(), plain).commit() }
+                    .onFailure { Log.w(TAG, "key migration: " + it.javaClass.simpleName) }.getOrDefault(false)
+                if (!moved) {
+                    // Ключ так и лежит открытым текстом. Три неудачи подряд — стираем его: безопаснее подключиться заново.
+                    val fails = prefs.getInt(MIGRATE_FAILS, 0) + 1
+                    if (fails >= 3) {
+                        Log.w(TAG, "key migration failed 3 times: key erased")
+                        keyCache = null
+                        prefs.edit().remove("key").remove("key_enc").remove("device").remove("paired_at").remove(MIGRATE_FAILS)
+                            .putString("last_error", RELINK).commit()
+                        refresh()
+                        return null
+                    }
+                    prefs.edit().putInt(MIGRATE_FAILS, fails).commit()
+                }
                 plain
             }
             keyCache = k
@@ -243,8 +264,11 @@ object PcLink {
                 if (r.code == 401 && errorCode(r) == "auth" && !pairing && authFailing()) throw PcAuthError()
                 last = IllegalStateException(errorText(r)); continue
             }
-            val o = JSONObject(r.body)
-            val plain = JSONObject(PcCrypto.open(k, "phonepc1 resp $path ${sealed.n}", o.getString("n"), o.getString("c")).decodeToString())
+            // Ответ не разбирается или не расшифровывается — только наш текст, без сообщения исключения.
+            val plain = try {
+                val o = JSONObject(r.body)
+                JSONObject(PcCrypto.open(k, "phonepc1 resp $path ${sealed.n}", o.getString("n"), o.getString("c")).decodeToString())
+            } catch (e: Exception) { Log.i(TAG, "bad response: " + e.javaClass.simpleName); throw BadResponse() }
             if (!pairing) authOk()
             return plain
         }
@@ -263,6 +287,10 @@ object PcLink {
     private fun authOk() { if (prefs.contains("auth_fail_since")) prefs.edit().remove("auth_fail_since").apply() }
 
     class PcAuthError : Exception("Сервер не знает этот телефон: подключите заново")
+
+    /** Ответ сервера не разобрался (JSON, расшифровка, base64, ключ): текст фиксированный, сообщение исключения не показываем. */
+    class BadResponse : Exception(BAD_RESPONSE)
+    private const val BAD_RESPONSE = "Сервер ответил неверно"
 
     private fun errorCode(r: Http): String? = runCatching { JSONObject(r.body).getString("error") }.getOrNull()
 
@@ -303,6 +331,8 @@ object PcLink {
         e is java.net.ConnectException || e is java.net.SocketTimeoutException || e is java.net.NoRouteToHostException -> "Сервер недоступен (нет связи с домашней сетью или VPN)"
         e is java.net.UnknownHostException -> "Имя сервера не найдено"
         e is javax.net.ssl.SSLException -> "Не удалось установить HTTPS-соединение: сертификат сервера не принят"
+        // Испорченный ответ: в сообщении исключения может быть кусок ответа — не показываем его.
+        e is BadResponse || e is org.json.JSONException || e is java.security.GeneralSecurityException || e is IllegalArgumentException -> BAD_RESPONSE
         else -> e.message ?: e.javaClass.simpleName
     }
 
@@ -316,7 +346,7 @@ object PcLink {
         // Старый сервер просит код настройки прямо в pair/start: в открытом виде его больше не шлём.
         if (r.code == 403 && errorCode(r) in setOf("setup_required", "setup_wrong")) throw IllegalStateException("Сервер старой версии: обновите pc-bridge")
         if (r.code != 200) throw IllegalStateException(errorText(r))
-        return JSONObject(r.body)
+        return try { JSONObject(r.body) } catch (e: org.json.JSONException) { throw BadResponse() }
     }
 
     /**
@@ -331,9 +361,12 @@ object PcLink {
         val body = JSONObject().put("commit", commit).put("name", deviceName())
         val o = postOk(url, "/api/v1/pair/start", body)
         val needsSetup = o.optBoolean("setup", false)
-        val pairId = o.getString("pairId")
-        val serverPub = PcCrypto.unb64(o.getString("serverPub"))
-        val z = PcCrypto.ecdh(kp.private, PcCrypto.decodePub(serverPub))
+        val pairId: String; val z: ByteArray; val serverPub: ByteArray
+        try {
+            pairId = o.getString("pairId")
+            serverPub = PcCrypto.unb64(o.getString("serverPub"))
+            z = PcCrypto.ecdh(kp.private, PcCrypto.decodePub(serverPub))
+        } catch (e: Exception) { throw BadResponse() }
         val (k, sas) = PcCrypto.derive(z, pub, serverPub)
         postOk(url, "/api/v1/pair/reveal", JSONObject().put("pairId", pairId).put("pub", PcCrypto.b64(pub)))
         Pairing(url, pairId, sas, k, needsSetup)
@@ -446,7 +479,7 @@ object PcLink {
         synchronized(keyLock) {
             keyCache = null
             prefs.edit().remove("key").remove("key_enc").remove("device").remove("paired_at").remove("last_ok").remove("last_error")
-                .remove("auth_fail_since").apply()
+                .remove("auth_fail_since").remove(MIGRATE_FAILS).apply()
         }
         synchronized(qLock) { queueFile.delete() }
         PcRemote.forget(app)
