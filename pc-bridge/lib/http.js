@@ -44,16 +44,34 @@ export class HttpError extends Error {
   }
 }
 
-/** Прочитать тело (не больше BODY_LIMIT) и разобрать JSON-объект. */
-export function readJson(req, limit = BODY_LIMIT) {
+/**
+ * Прочитать тело (не больше limit) и разобрать JSON-объект.
+ * idleMs — сколько можно ждать следующую порцию данных: кто тянет тело по байту, держит слот и получает 408.
+ */
+export function readJson(req, limit = BODY_LIMIT, { idleMs = 0 } = {}) {
   return new Promise((resolve, reject) => {
     const declared = Number(req.headers['content-length']);
     if (declared > limit) { reject(new HttpError(413, 'too_large')); return; }
     const chunks = [];
     let size = 0;
     let failed = false;
+    let timer = null;
+    const idle = () => {
+      if (!idleMs) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (failed) return;
+        failed = true;
+        req.pause();
+        reject(new HttpError(408, 'timeout'));
+      }, idleMs);
+    };
+    idle();
+    req.on('end', () => clearTimeout(timer));
+    req.on('close', () => clearTimeout(timer));
     req.on('data', (chunk) => {
       if (failed) return;
+      idle();
       size += chunk.length;
       if (size > limit) {
         // Дальше не читаем: тело бросаем, соединение закроется после ответа 413.
@@ -117,15 +135,36 @@ export function isDirectLocal(req, loopback = fromLoopback) {
   return loopback(req) && !req.headers['x-forwarded-for'] && !req.headers['x-forwarded-proto'];
 }
 
-/**
- * Имя в заголовке Host без ALLOWED_HOSTS: только IP-адрес или localhost.
- * Любое другое имя может указывать на сервер через DNS rebinding — его нужно перечислить в ALLOWED_HOSTS.
- */
+/** Имя из заголовка Host без порта и скобок IPv6, в нижнем регистре. */
+export function hostName(header) {
+  const h = String(header || '').trim().toLowerCase();
+  if (h.startsWith('[')) {
+    const i = h.indexOf(']');
+    return i > 0 ? h.slice(1, i) : '';
+  }
+  const parts = h.split(':');
+  return parts.length === 2 ? parts[0] : h; // одно двоеточие — порт; больше — голый IPv6
+}
+
+/** IP-адрес (IPv4 или IPv6) или localhost: такие имена DNS rebinding подменить не может. */
 export function literalHost(host) {
   if (!host) return false;
   if (host === 'localhost' || host.endsWith('.localhost')) return true;
   if (/^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/.test(host)) return true;
-  return host.includes(':') && /^[0-9a-f:.]+$/.test(host); // IPv6 (скобки уже сняты)
+  return host.includes(':') && /^[0-9a-f:.]+$/.test(host);
+}
+
+/** Имена домашней сети и VPN — те же, что принимает телефон («Сообщения» → Компьютер). */
+export const LOCAL_SUFFIXES = ['.local', '.home.arpa', '.lan', '.internal', '.ts.net'];
+
+/**
+ * Защита от DNS rebinding по заголовку Host. IP-адрес и localhost — всегда. Если задан ALLOWED_HOSTS — ещё имена
+ * из списка; если нет — имена домашней сети и VPN (*.local, *.home.arpa, *.lan, *.internal, *.ts.net).
+ */
+export function hostAllowed(host, allowed) {
+  if (literalHost(host)) return true;
+  if (allowed.size) return allowed.has(host);
+  return LOCAL_SUFFIXES.some((s) => host.endsWith(s) && host.length > s.length);
 }
 
 /** Простое скользящее окно: не больше max событий за windowMs на ключ. */
@@ -200,8 +239,8 @@ export function httpsRequiredPage(httpsUrl) {
 ${link}
 <p>Как открыть по HTTPS (любой способ):</p>
 <ul>
-<li>Tailscale: на сервере <code>tailscale serve --bg 8790</code>, серверу задайте <code>TRUST_PROXY=loopback</code> и <code>ALLOWED_HOSTS=server.example.ts.net</code>, затем откройте адрес вида <code>https://server.example.ts.net/</code>.</li>
-<li>Свой обратный прокси на этой же машине (например, Caddy: <code>reverse_proxy 127.0.0.1:8790</code>). Прокси должен передавать заголовок <code>X-Forwarded-Proto: https</code>, а серверу нужна переменная <code>TRUST_PROXY=loopback</code>: без неё заголовкам прокси сервер не верит.</li>
+<li>Tailscale: на сервере <code>tailscale serve --bg 8790</code>, серверу задайте <code>TRUST_PROXY=loopback</code>, затем откройте адрес вида <code>https://server.example.ts.net/</code>. Имена <code>*.ts.net</code> сервер принимает сам; если задан <code>ALLOWED_HOSTS</code>, впишите это имя туда.</li>
+<li>Свой обратный прокси на этой же машине (например, Caddy: <code>reverse_proxy 127.0.0.1:8790</code>). Прокси должен передавать заголовок <code>X-Forwarded-Proto: https</code>, а серверу нужна переменная <code>TRUST_PROXY=loopback</code>: без неё заголовкам прокси сервер не верит. Если имя сайта не оканчивается на <code>.local</code>, <code>.home.arpa</code>, <code>.lan</code>, <code>.internal</code> или <code>.ts.net</code>, впишите его в <code>ALLOWED_HOSTS</code>, иначе сервер ответит 421.</li>
 <li>Встроенный TLS: задайте серверу переменные <code>TLS_CERT</code> и <code>TLS_KEY</code> (файлы сертификата и ключа в PEM) и откройте <code>https://</code>-адрес на порту <code>TLS_PORT</code> (по умолчанию 8791).</li>
 <li>На самом сервере страница открывается и без HTTPS: <code>http://127.0.0.1:8790/</code>.</li>
 </ul>

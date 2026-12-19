@@ -35,6 +35,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -152,11 +153,20 @@ class PcRemoteService : Service() {
     private suspend fun run() {
         PcRemote._state.value = PcRemote._state.value.copy(running = true)
         // Изменения переписки выгружаются отдельно от опроса команд (с паузой 2 с, чтобы собрать пачку).
+        // Неудачная выгрузка (сервер занят — 429 busy, нет связи, сбитые часы) повторяется сама с нарастающей паузой
+        // 5 с … 5 мин; новые изменения запускают её раньше.
         scope.launch {
             changes.trySend(Unit)
+            var retry = 0L
             while (isActive) {
-                changes.receive(); delay(2000)
-                runCatching { sync() }.onFailure { Log.i(TAG, "sync: " + it.javaClass.simpleName) }
+                if (retry == 0L) changes.receive() else withTimeoutOrNull(retry) { changes.receive() }
+                delay(2000)
+                retry = try { sync(); 0L }
+                catch (e: CancellationException) { throw e }
+                catch (e: Exception) {
+                    Log.i(TAG, "sync: " + e.javaClass.simpleName)
+                    if (retry == 0L) 5_000L else (retry * 2).coerceAtMost(5 * 60_000L)
+                }
             }
         }
         var backoff = 5_000L

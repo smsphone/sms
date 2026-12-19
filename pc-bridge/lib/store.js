@@ -172,6 +172,15 @@ export class Store {
     return true;
   }
 
+  /** Сделать телефон владельцем: он становится первым в списке (порядок остальных не меняется). */
+  setOwner(id) {
+    const d = this.state.devices.find((x) => x.id === id);
+    if (!d) return false;
+    this.state.devices = [d, ...this.state.devices.filter((x) => x !== d)];
+    this.saveState();
+    return true;
+  }
+
   renameDevice(id, name) {
     const d = this.state.devices.find((x) => x.id === id);
     if (!d) return false;

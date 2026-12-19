@@ -109,12 +109,12 @@ fun PcScreen(onBack: () -> Unit) {
                         style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                     if (needSetup) {
                         OutlinedTextField(setup, { setup = it.filter(Char::isDigit).take(8) }, Modifier.fillMaxWidth(), singleLine = true,
-                            label = { Text("Код с сервера") }, placeholder = { Text("8 цифр") },
+                            label = { Text("Код с сервера") }, placeholder = { Text("от 6 до 8 цифр") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword))
                         Text("К серверу ещё не подключён ни один телефон, поэтому первому нужен код настройки. Сервер печатает его при запуске: journalctl -u pc-bridge на сервере или файл setup-code в его папке данных.",
                             style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                     }
-                    Button(enabled = busy == null && (!needSetup || setup.length == 8), onClick = {
+                    Button(enabled = busy == null && (!needSetup || setup.length in 6..8), onClick = {
                         val u = PcAddress.normalize(lan)
                         val v = vpn.takeIf { it.isNotBlank() }?.let { PcAddress.normalize(it) ?: "" }
                         if (u == null || v == "") { msg = "Адрес не подходит: нужен адрес домашней сети или VPN"; return@Button }
@@ -122,7 +122,7 @@ fun PcScreen(onBack: () -> Unit) {
                         pendingVpn = v
                         pairJob = scope.launch {
                             try { pairing = PcLink.startPair(u, setup.takeIf { needSetup }); busy = null }
-                            catch (e: PcLink.SetupRequired) { busy = null; needSetup = true; if (e.wrong) { setup = ""; msg = "Код с сервера не подошёл. Проверьте его в журнале сервера или в файле setup-code." } }
+                            catch (e: PcLink.SetupRequired) { busy = null; needSetup = true; if (e.wrong) { setup = ""; msg = "Код с сервера не подошёл. Проверьте его в журнале сервера или в файле setup-code. После 5 неверных кодов сервер 15 минут не принимает код с этого телефона." } }
                             catch (e: Exception) { pairing = null; busy = null; msg = e.message }
                         }
                     }) { Text(busy ?: "Подключить") }

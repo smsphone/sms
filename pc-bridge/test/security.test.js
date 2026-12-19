@@ -7,10 +7,14 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import https from 'node:https';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import { newKeyPair, b64u, sha256 } from '../lib/crypto.js';
-import { SETUP_MAX_WRONG } from '../lib/setup.js';
-import { JSON_H, postTo, pairPhone, startPhone, browserLogin, tempServer, phoneHeaders, CONFIRM } from './helpers.js';
+import { SETUP_IP_TRIES, ipKey } from '../lib/setup.js';
+import { SetupCode } from '../lib/setup.js';
+import { JSON_H, postTo, pairPhone, startPhone, browserLogin, tempServer, phoneHeaders, phoneClient, sseReader, quiet, CONFIRM } from './helpers.js';
+import { startServer } from '../lib/app.js';
 
 const commit = () => b64u(sha256(newKeyPair().pub));
 
@@ -30,7 +34,7 @@ test('S1: свободный сервер занимается только с �
 
   // Неверные коды (меньше общего предела) код не меняют: владелец успеет ввести свой.
   const wrong = code === '00000000' ? '00000001' : '00000000';
-  for (let i = 0; i < 7; i++) { // pair/start: не больше 10 в минуту с адреса
+  for (let i = 0; i < SETUP_IP_TRIES - 1; i++) { // 5-я неверная заперла бы этот адрес
     r = await postTo(base, '/api/v1/pair/start', { commit: commit(), name: 'Телефон 1', setup: wrong });
     assert.equal(r.status, 403);
     assert.deepEqual(await r.json(), { error: 'setup_wrong' });
@@ -50,32 +54,55 @@ test('S1: свободный сервер занимается только с �
   assert.deepEqual(res.body, { ok: true, deviceId: p2.pairId });
 });
 
-test('S1: после 20 неверных кодов за час со всех адресов подключение закрыто, пока не удалят файл setup-code', async (t) => {
-  const logs = [];
-  // Доверенный прокси на этой машине: адрес клиента берётся из X-Forwarded-For — так проверяем «со всех адресов».
-  const { base, dataDir, setup } = await tempServer(t, { loopback: () => true, trustProxy: 'loopback', log: (l) => logs.push(l) });
-  const file = path.join(dataDir, 'setup-code');
+test('S1: 5 неверных кодов запирают только этот адрес на 15 минут; владелец с другого адреса входит', async (t) => {
+  // Доверенный прокси на этой машине: адрес клиента берётся из X-Forwarded-For — так «меняем» адрес в тесте.
+  const { base, setup } = await tempServer(t, { loopback: () => true, trustProxy: 'loopback' });
   const code = setup();
   const wrong = code === '00000000' ? '00000001' : '00000000';
-  const start = (setupValue, i) => postTo(base, '/api/v1/pair/start', { commit: commit(), name: 'Телефон 1', setup: setupValue },
-    { 'X-Forwarded-For': `192.168.0.${i}`, 'X-Forwarded-Proto': 'https' });
-  for (let i = 0; i < SETUP_MAX_WRONG; i++) {
-    const r = await start(wrong, i + 1);
-    assert.deepEqual(await r.json(), { error: 'setup_wrong' });
-  }
+  const start = (setupValue, from) => postTo(base, '/api/v1/pair/start', { commit: commit(), name: 'Телефон 1', setup: setupValue },
+    { 'X-Forwarded-For': from, 'X-Forwarded-Proto': 'https' });
+  for (let i = 0; i < SETUP_IP_TRIES; i++) assert.deepEqual(await (await start(wrong, '192.168.0.66')).json(), { error: 'setup_wrong' });
+  let r = await start(code, '192.168.0.66');
+  assert.deepEqual(await r.json(), { error: 'setup_wrong' }, 'запертый адрес получает setup_wrong даже с верным кодом');
   assert.equal(setup(), code, 'неверные попытки код не меняют');
-  let r = await start(code, 100);
-  assert.equal(r.status, 403);
-  assert.deepEqual(await r.json(), { error: 'setup_locked' }, 'после предела закрыт даже верный код');
-  assert.ok(logs.some((l) => /заблокировано/.test(l) && l.includes(file)), 'в журнале сказано, что делать');
+  r = await start(code, '192.168.0.20');
+  assert.equal(r.status, 200, 'владелец со своего адреса подключается');
+});
 
-  fs.rmSync(file); // владелец удалил файл — новый код
-  r = await start(code, 101);
-  assert.deepEqual(await r.json(), { error: 'setup_wrong' }, 'старый код больше не действует');
-  const fresh = setup();
-  assert.notEqual(fresh, code);
-  assert.equal(fs.readFileSync(file, 'utf8').trim(), fresh);
-  r = await start(fresh, 102);
+test('S1: счётчик попыток — по адресу (IPv6 — по /64), пауза 15 минут, общий предел — только «подождите»', () => {
+  assert.equal(ipKey('fd00:1:2:3:4:5:6:7'), ipKey('fd00:1:2:3::99'));
+  assert.notEqual(ipKey('fd00:1:2:3::1'), ipKey('fd00:1:2:4::1'));
+  let now = 1_000_000;
+  const logs = [];
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pc-bridge-sc-'));
+  const sc = new SetupCode(dir, (l) => logs.push(l), () => now);
+  sc.ensure();
+  const code = sc.code;
+  const wrong = code === '00000000' ? '00000001' : '00000000';
+  for (let i = 0; i < SETUP_IP_TRIES; i++) assert.equal(sc.check(wrong, 'fd00:1:2:3::1'), 'wrong');
+  assert.equal(sc.check(code, 'fd00:1:2:3::2'), 'wrong', 'та же сеть /64 заперта');
+  assert.ok(logs.some((l) => /15 минут/.test(l)));
+  now += 15 * 60000 + 1;
+  assert.equal(sc.check(code, 'fd00:1:2:3::2'), 'ok', 'через 15 минут — снова можно');
+  // Общий предел: 60 неверных в час со всех адресов — дальше 'rate' для всех, но код не меняется и не запирается навсегда.
+  for (let i = 0; i < 60; i++) sc.check(wrong, `10.0.${i}.1`);
+  assert.equal(sc.check(code, '10.1.0.1'), 'rate');
+  now += 3600000;
+  assert.equal(sc.check(code, '10.1.0.1'), 'ok', 'через час — снова можно');
+  assert.equal(sc.code, code);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('S1: SETUP_FROM — первый телефон только из заданных сетей', async (t) => {
+  const { base, setup } = await tempServer(t, { loopback: () => true, trustProxy: 'loopback', setupFrom: ['192.168.0.0/24', 'fd00::/8'] });
+  const start = (from) => postTo(base, '/api/v1/pair/start', { commit: commit(), name: 'Телефон 1', setup: setup() },
+    { 'X-Forwarded-For': from, 'X-Forwarded-Proto': 'https' });
+  let r = await start('10.0.0.5');
+  assert.equal(r.status, 403);
+  assert.deepEqual(await r.json(), { error: 'setup_from' });
+  r = await start('192.168.0.20');
+  assert.equal(r.status, 200);
+  r = await start('fd00::5');
   assert.equal(r.status, 200);
 });
 
@@ -291,7 +318,8 @@ test('S6: pair/* — только JSON и не с чужих сайтов; бе�
   r = await postTo(base, '/api/v1/hello', { d: 'x', n: 'x', c: 'x'.repeat(9 * 1024) });
   assert.equal(r.status, 413, 'чужой телефонный запрос — тоже до 8 КБ');
   r = await postTo(base, '/api/v1/sync/messages', { d: 'x', n: 'x', c: 'x'.repeat(100 * 1024) }, { 'X-Phonepc-Device': 'nope' });
-  assert.equal(r.status, 413, 'неизвестный id в заголовке не открывает большой лимит');
+  assert.equal(r.status, 426, 'большое тело без подписи — «обновите приложение»');
+  assert.deepEqual(await r.json(), { error: 'update_app' });
 });
 
 test('S6: опознанный телефон шлёт большие тела; id в заголовке должен совпадать с конвертом', async (t) => {
@@ -302,9 +330,9 @@ test('S6: опознанный телефон шлёт большие тела; 
   let res = await phone.call('/api/v1/events', { ts: Date.now(), events });
   assert.deepEqual(res.body, { ok: true, accepted: 5 }, 'около 150 КБ с заголовком — принято');
 
-  // Без заголовка то же тело не принимается.
+  // Без подписи (старое приложение) то же тело не принимается: 426, «обновите приложение».
   let r = await postTo(base, '/api/v1/events', phone.envelope('/api/v1/events', { ts: Date.now(), events }));
-  assert.equal(r.status, 413);
+  assert.equal(r.status, 426);
 
   const msgs = Array.from({ length: 300 }, (_, i) => ({ mid: String(i), thread: 1, address: '+70000000001', name: null, body: 'т'.repeat(2000), at: Date.now() + i, type: 'in', read: true, sim: null }));
   res = await phone.call('/api/v1/sync/messages', { ts: Date.now(), reset: true, messages: msgs, done: true });
@@ -383,12 +411,26 @@ test('S6: неверная подпись X-Phonepc-Auth — 401 сразу, т�
   assert.equal(r.headers.connection, 'close');
   req.destroy();
 
-  // Верная подпись, но старое время — тоже 401.
+  // Верная подпись, но часы сбиты: 409 clock (а не 401 — телефон не должен решить, что его отключили).
   const old = phoneHeaders(phone.pairId, phone.k, '/api/v1/sync/messages', length, Date.now() - 11 * 60000);
   const late = rawPost(base, '/api/v1/sync/messages', { ...old, 'Content-Length': String(length) });
   late.req.on('error', () => {});
-  assert.equal((await late.response).status, 401);
+  const lr = await late.response;
+  assert.equal(lr.status, 409);
+  assert.deepEqual(JSON.parse(lr.text), { error: 'clock' });
   late.req.destroy();
+
+  // Тот же заголовок второй раз — 401 replay, тело не читается.
+  const once = phoneHeaders(phone.pairId, phone.k, '/api/v1/sync/messages', length);
+  for (const expected of [null, 401]) {
+    const x = rawPost(base, '/api/v1/sync/messages', { ...once, 'Content-Length': String(length) });
+    x.req.on('error', () => {});
+    if (expected === null) { x.response.catch(() => {}); await new Promise((res) => setTimeout(res, 100)); x.req.destroy(); continue; }
+    const xr = await x.response;
+    assert.equal(xr.status, 401);
+    assert.deepEqual(JSON.parse(xr.text), { error: 'replay' });
+    x.req.destroy();
+  }
 
   // Подпись чужого пути не подходит.
   const other = phoneHeaders(phone.pairId, phone.k, '/api/v1/events', length);
@@ -433,7 +475,7 @@ test('S6: тело больше лимита обрывается, а не чи�
   req.on('error', () => {});
   req.write('x'.repeat(16 * 1024));
   const r = await Promise.race([response, new Promise((_, rej) => setTimeout(() => rej(new Error('нет ответа')), 2000))]);
-  assert.equal(r.status, 413);
+  assert.equal(r.status, 426, 'большое тело без подписи');
   assert.equal(r.headers.connection, 'close');
   req.destroy();
 });
@@ -451,7 +493,7 @@ test('TRUST_PROXY: по умолчанию заголовкам прокси н�
   assert.equal(r.status, 200, 'напрямую с этой машины — можно');
 });
 
-test('DNS rebinding: без ALLOWED_HOSTS — только IP-адрес или localhost в Host', async (t) => {
+test('DNS rebinding: IP и localhost — всегда; без ALLOWED_HOSTS — имена домашней сети и VPN; со списком — его имена', async (t) => {
   const { base, setup } = await tempServer(t);
   const u = new URL(base);
   const withHost = (host, p, method = 'GET', body) => new Promise((resolve, reject) => {
@@ -466,6 +508,10 @@ test('DNS rebinding: без ALLOWED_HOSTS — только IP-адрес или 
   assert.equal(await withHost(`localhost:${u.port}`, '/api/v1/state'), 200);
   assert.equal(await withHost(`[::1]:${u.port}`, '/api/v1/state'), 200);
   assert.equal(await withHost(`192.168.0.10:${u.port}`, '/api/v1/state'), 200);
+  assert.equal(await withHost('[fd00::10]', '/api/v1/state'), 200);
+  for (const name of ['nas.local', 'server.home.arpa:8790', 'box.lan', 'pc.internal', 'server.example.ts.net']) {
+    assert.equal(await withHost(name, '/api/v1/state'), 200, name);
+  }
   const body = JSON.stringify({ commit: commit(), name: 'Телефон 1', setup: setup() });
   assert.equal(await withHost('attacker.example', '/api/v1/pair/start', 'POST', body), 421, 'pair/* с чужим именем');
   assert.equal(await withHost('attacker.example', '/'), 421);
@@ -477,5 +523,170 @@ test('DNS rebinding: без ALLOWED_HOSTS — только IP-адрес или 
     http.get({ host: '127.0.0.1', port: nu.port, path: '/api/v1/state', headers: { Host: host } }, (res) => { res.resume(); resolve(res.statusCode); });
   });
   assert.equal(await st('server.example.ts.net'), 200);
-  assert.equal(await st('127.0.0.1'), 421, 'со списком — только имена из списка');
+  assert.equal(await st('192.168.0.10:8790'), 200, 'IP-адрес — всегда');
+  assert.equal(await st('nas.local'), 421, 'со списком — из имён только перечисленные');
+  assert.equal(await st('attacker.example'), 421);
+});
+
+// ---------- владелец потерян: передача прав и tools/devices.js ----------
+
+/** Второй телефон, разрешённый браузером владельца. */
+async function addApproved(base, cookie, name) {
+  const p = await startPhone(base, name);
+  await p.call(CONFIRM, { ts: Date.now(), name });
+  const r = await postTo(base, '/api/v1/devices/approve', { pairId: p.pairId }, { cookie });
+  assert.equal(r.status, 200);
+  return p;
+}
+
+test('Владелец молчит 30 дней — права переходят к телефону, который был на связи последним', async (t) => {
+  const { base, setup, srv } = await tempServer(t);
+  const p1 = await pairPhone(base, 'Телефон 1', setup());
+  const { cookie } = await browserLogin(base, p1.call);
+  const p2 = await addApproved(base, cookie, 'Телефон 2');
+  const p3 = await addApproved(base, cookie, 'Телефон 3');
+  const day = 24 * 3600000;
+  const [d1, d2, d3] = srv.app.store.devices;
+  d1.lastSeen = Date.now() - 29 * day;
+  let res = await p2.call('/api/v1/devices', { ts: Date.now() });
+  assert.equal(res.body.devices.find((d) => d.owner).id, p1.pairId, '29 дней — ещё владелец');
+  d1.lastSeen = Date.now() - 31 * day;
+  d3.lastSeen = Date.now() - 2 * day;
+  res = await p2.call('/api/v1/devices', { ts: Date.now() }); // p2 только что на связи
+  assert.deepEqual(res.body.devices.map((d) => [d.id, d.owner]), [[p2.pairId, true], [p1.pairId, false], [p3.pairId, false]]);
+  assert.equal(d2, srv.app.store.devices[0]);
+  res = await p2.call('/api/v1/devices/remove', { ts: Date.now(), id: p1.pairId });
+  assert.deepEqual(res.body, { ok: true }, 'новый владелец отключает потерянный телефон');
+  // Сессия, вход которой подтвердил прежний владелец, прав больше не имеет.
+  const r = await fetch(base + '/api/v1/devices', { headers: { cookie } });
+  assert.equal(r.status, 401, 'телефон отключён — его сессии отозваны');
+});
+
+const toolsDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const run = promisify(execFile);
+const cli = (dataDir, ...args) => run(process.execPath, ['tools/devices.js', ...args], { cwd: toolsDir, env: { ...process.env, DATA_DIR: dataDir } });
+
+test('tools/devices.js: list, owner, remove — на остановленном и на работающем сервере', async (t) => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pc-bridge-cli-'));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  let srv = await startServer({ port: 0, host: '127.0.0.1', dataDir, log: quiet });
+  let base = `http://127.0.0.1:${srv.port}`;
+  const p1 = await pairPhone(base, 'Телефон 1', srv.app.setupCode());
+  const { cookie } = await browserLogin(base, p1.call);
+  const p2 = await addApproved(base, cookie, 'Телефон 2');
+  const p3 = await addApproved(base, cookie, 'Телефон 3');
+  await new Promise((r) => srv.server.close(r));
+  assert.ok(!fs.existsSync(path.join(dataDir, 'admin.sock')), 'сокет убран при остановке');
+
+  // Сервер остановлен: команды правят папку данных напрямую.
+  let out = (await cli(dataDir, 'list')).stdout;
+  assert.match(out, new RegExp(`^\\* ${p1.pairId}  Телефон 1`, 'm'));
+  assert.match(out, new RegExp(`^  ${p2.pairId}  Телефон 2`, 'm'));
+  out = (await cli(dataDir, 'owner', p2.pairId)).stdout;
+  assert.match(out, /готово/);
+  out = (await cli(dataDir, 'remove', p1.pairId)).stdout;
+  assert.match(out, /готово/);
+  await assert.rejects(cli(dataDir, 'remove', 'nope'), /нет телефона nope/);
+  await assert.rejects(cli(dataDir, 'drop'), /использование/);
+  out = (await cli(dataDir, 'list')).stdout;
+  assert.match(out, new RegExp(`^\\* ${p2.pairId}  Телефон 2`, 'm'));
+  assert.doesNotMatch(out, /Телефон 1/);
+  const state = JSON.parse(fs.readFileSync(path.join(dataDir, 'state.json'), 'utf8'));
+  assert.deepEqual(state.devices.map((d) => d.id), [p2.pairId, p3.pairId]);
+
+  // Сервер работает: команда идёт через admin.sock (права 600), изменения видны сразу.
+  srv = await startServer({ port: 0, host: '127.0.0.1', dataDir, log: quiet });
+  t.after(() => srv.server.close());
+  base = `http://127.0.0.1:${srv.port}`;
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(fs.statSync(path.join(dataDir, 'admin.sock')).mode & 0o777, 0o600);
+  out = (await cli(dataDir, 'owner', p3.pairId)).stdout;
+  assert.match(out, /готово/);
+  const c3 = phoneClient(base, p3.pairId, p3.k); // новый порт
+  let res = await c3.call('/api/v1/devices', { ts: Date.now() });
+  assert.deepEqual(res.body.devices.map((d) => [d.id, d.owner]), [[p3.pairId, true], [p2.pairId, false]]);
+  out = (await cli(dataDir, 'remove', p2.pairId)).stdout;
+  assert.match(out, /готово/);
+  res = await phoneClient(base, p2.pairId, p2.k).call('/api/v1/hello', { ts: Date.now() });
+  assert.equal(res.status, 401, 'отключённый телефон больше не принимается');
+});
+
+// ---------- медленное большое тело ----------
+
+test('S6: большое тело без новых данных дольше bodyIdleMs — 408, место освобождается', async (t) => {
+  const { base, setup } = await tempServer(t, { bodyIdleMs: 200 });
+  const phone = await pairPhone(base, 'Телефон 1', setup());
+  const p = '/api/v1/sync/messages';
+  const length = 200 * 1024;
+  const x = rawPost(base, p, { ...phoneHeaders(phone.pairId, phone.k, p, length), 'Content-Length': String(length) });
+  x.req.on('error', () => {});
+  x.req.write('{"d":"');
+  const r = await x.response;
+  assert.equal(r.status, 408);
+  assert.deepEqual(JSON.parse(r.text), { error: 'timeout' });
+  x.req.destroy();
+  const res = await phone.call(p, { ts: Date.now(), messages: [], pad: 'x'.repeat(100 * 1024) });
+  assert.equal(res.status, 200, 'следующее большое тело принимается');
+});
+
+// ---------- права в браузере и у телефонов не-владельцев ----------
+
+test('SSE devices: при изменении телефонов каждый браузер получает список и свой manage', async (t) => {
+  const { base, setup } = await tempServer(t);
+  const p1 = await pairPhone(base, 'Телефон 1', setup());
+  const owner = await browserLogin(base, p1.call);
+  const p2 = await addApproved(base, owner.cookie, 'Телефон 2');
+  const viaP2 = await browserLogin(base, p2.call);
+  const open = async (cookie) => {
+    const ac = new AbortController();
+    t.after(() => ac.abort());
+    const r = await fetch(base + '/api/v1/stream', { headers: { cookie }, signal: ac.signal });
+    assert.equal(r.status, 200);
+    const sse = sseReader(r.body);
+    await sse.next(':');
+    return sse;
+  };
+  const sOwner = await open(owner.cookie);
+  const sP2 = await open(viaP2.cookie);
+  const p3 = await startPhone(base, 'Телефон 3'); // заявка с кодом — изменение списка
+  let a = await sOwner.next('devices');
+  let b = await sP2.next('devices');
+  assert.equal(a.manage, true);
+  assert.equal(b.manage, false);
+  assert.deepEqual(a.pending.map((x) => x.pairId), [p3.pairId]);
+  // Владелец сменился — права в открытых страницах меняются без перезагрузки.
+  const r = await fetch(base + '/api/v1/devices/' + encodeURIComponent(p1.pairId), { method: 'DELETE', headers: { cookie: owner.cookie } });
+  assert.equal(r.status, 200);
+  b = await sP2.next('devices');
+  assert.equal(b.manage, true, 'p2 стал владельцем');
+  assert.deepEqual(b.devices.map((d) => [d.id, d.owner]), [[p2.pairId, true]]);
+});
+
+test('Не владелец: телефон отзывает только подтверждённые им сессии; сессия переименовывает только свой телефон', async (t) => {
+  const { base, setup } = await tempServer(t);
+  const p1 = await pairPhone(base, 'Телефон 1', setup());
+  const owner = await browserLogin(base, p1.call);
+  const p2 = await addApproved(base, owner.cookie, 'Телефон 2');
+  const viaP2 = await browserLogin(base, p2.call);
+
+  let res = await p2.call('/api/v1/sessions', { ts: Date.now() });
+  assert.equal(res.body.sessions.length, 2);
+  res = await p2.call('/api/v1/sessions/revoke', { ts: Date.now(), id: res.body.sessions.find((s) => s.by === p1.pairId).id });
+  assert.deepEqual(res.body, { ok: true, revoked: 0 }, 'чужую сессию не отозвать');
+  res = await p2.call('/api/v1/sessions/revoke', { ts: Date.now(), all: true });
+  assert.deepEqual(res.body, { ok: true, revoked: 1 }, '«все» — только свои');
+  let r = await fetch(base + '/api/v1/devices', { headers: { cookie: owner.cookie } });
+  assert.equal(r.status, 200, 'сессия владельца жива');
+  r = await fetch(base + '/api/v1/devices', { headers: { cookie: viaP2.cookie } });
+  assert.equal(r.status, 401);
+
+  const viaP2b = await browserLogin(base, p2.call);
+  r = await postTo(base, '/api/v1/devices/rename', { id: p1.pairId, name: 'Чужой' }, { cookie: viaP2b.cookie });
+  assert.equal(r.status, 403, 'чужой телефон не переименовать');
+  r = await postTo(base, '/api/v1/devices/rename', { id: p2.pairId, name: 'Мой' }, { cookie: viaP2b.cookie });
+  assert.equal(r.status, 200, 'свой — можно');
+  r = await postTo(base, '/api/v1/devices/rename', { id: p2.pairId, name: 'Второй' }, { cookie: owner.cookie });
+  assert.equal(r.status, 200, 'владелец — любой');
+  res = await p1.call('/api/v1/sessions/revoke', { ts: Date.now(), all: true });
+  assert.deepEqual(res.body, { ok: true, revoked: 2 }, 'владелец отзывает все');
 });

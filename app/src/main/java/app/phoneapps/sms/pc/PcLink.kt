@@ -66,6 +66,13 @@ object PcLink {
     private val sendLock = Mutex()
     private val qLock = Any()
 
+    /** true — init досчитал состояние (refresh): до этого report() не знает, подключено ли и что отправлять. */
+    @Volatile private var ready = false
+
+    /** Время для X-Phonepc-Auth: строго растёт, даже если два запроса попали в одну миллисекунду (сервер помнит ts.mac). */
+    private val lastAuthTs = java.util.concurrent.atomic.AtomicLong()
+    private fun authTs(): Long = lastAuthTs.updateAndGet { maxOf(it + 1, System.currentTimeMillis()) }
+
     private val _state = MutableStateFlow(PcState())
     val state: StateFlow<PcState> = _state
 
@@ -79,6 +86,7 @@ object PcLink {
             if (::app.isInitialized) return
             app = ctx.applicationContext
             refresh()
+            ready = true
         }
     }
 
@@ -125,7 +133,7 @@ object PcLink {
             // id телефона и подпись (ключ, путь, время, длина): сервер проверит их до чтения тела и только тогда примет больше 8 КБ.
             if (device != null && k != null) {
                 c.setRequestProperty("X-Phonepc-Device", device)
-                c.setRequestProperty("X-Phonepc-Auth", PcCrypto.headerAuth(k, "POST", path, System.currentTimeMillis(), bytes.size))
+                c.setRequestProperty("X-Phonepc-Auth", PcCrypto.headerAuth(k, "POST", path, authTs(), bytes.size))
             }
             c.outputStream.use { it.write(bytes) }
             val code = c.responseCode
@@ -153,7 +161,9 @@ object PcLink {
             val sealed = PcCrypto.seal(k, "phonepc1 $path", payload.put("ts", System.currentTimeMillis()).toString().toByteArray())
             val r = try { post(u, path, JSONObject().put("d", dev).put("n", sealed.n).put("c", sealed.c).toString(), readTimeout, dev, k) }
                 catch (e: Exception) { last = e; continue }
-            if (r.code == 401) throw PcAuthError()
+            // 401 auth — сервер не знает телефон или ключ. 401 replay (заголовок уже был) и 409 clock (часы сбиты) — не повод
+            // подключаться заново: это обычная ошибка, очередь повторит позже.
+            if (r.code == 401 && errorCode(r) != "replay") throw PcAuthError()
             if (r.code == 410) throw IllegalStateException("Заявка на подключение устарела: начните заново")
             if (r.code != 200) { last = IllegalStateException(errorText(r)); continue }
             val o = JSONObject(r.body)
@@ -177,10 +187,13 @@ object PcLink {
         "expired" -> "Заявка устарела или отклонена"
         "not_revealed" -> "Новый телефон ещё не закончил подключение"
         "not_found" -> "Такого телефона уже нет"
-        "rate" -> "Слишком много попыток, подождите минуту"
+        "rate" -> "Слишком много попыток: подождите и повторите"
         "busy" -> "Сервер ещё принимает предыдущую выгрузку: повторим позже"
-        "setup_locked" -> "Слишком много неверных кодов: подключение закрыто. На сервере удалите файл setup-code или перезапустите сервер, потом введите новый код"
-        "host" -> "Сервер не принимает этот адрес: добавьте его в ALLOWED_HOSTS на сервере"
+        "replay" -> "Сервер отклонил повтор запроса: повторим позже"
+        "timeout" -> "Выгрузка прервалась: повторим позже"
+        "update_app" -> "Обновите приложение: сервер не принимает выгрузку от этой версии"
+        "setup_from" -> "Сервер принимает первый телефон только из определённых сетей (SETUP_FROM): подключитесь из домашней сети"
+        "host" -> "Сервер не принимает это имя: укажите IP-адрес или впишите имя в ALLOWED_HOSTS на сервере"
         else -> "Ошибка сервера: $code"
     }
 
@@ -335,7 +348,7 @@ object PcLink {
     fun report(kind: String, number: String, name: String? = null, text: String? = null, tag: String? = null, code: String? = null,
                note: String? = null, at: Long = System.currentTimeMillis(), logo: String? = null): Boolean {
         if (BuildConfig.DEMO) return true
-        if (!::app.isInitialized) return false
+        if (!ready) return false
         val s = _state.value
         if (!s.linked || !wants(kind, tag)) return true
         if (kind == "call" && System.currentTimeMillis() - at > CALL_TTL_MS) return true

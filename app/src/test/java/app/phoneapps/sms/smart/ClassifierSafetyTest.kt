@@ -103,8 +103,40 @@ class ClassifierSafetyTest {
     }
 
     @Test fun personalMessagesWithLinkFromUnknownPhoneAreShown() {
-        shown("Привет, это я с нового номера. Фото с праздника тут: example.com/photo", stranger)
-        shown("Мама, купила тебе подарок! Скидка была 30%, смотри example.com/item", stranger)
+        shown("Привет, это я с нового номера. Фото с праздника тут: photos.example/1", stranger)
+        shown("Мама, купила тебе подарок! Скидка была 30%, смотри shop.example/item", stranger)
+    }
+
+    // --- Третий разбор: «Приветствуем» — не «привет», ссылка считается только рядом с приманкой ---
+
+    private val unknown = SenderInfo("+70000000101", Senders.Kind.PHONE, null, null, null, null, false, false)
+
+    @Test fun lureSpamFromUnknownPhoneIsHidden() {
+        for (text in listOf(
+            "Приветствуем! Вам одобрен займ до 30000 руб. Получите на карту: zaim-site.example",
+            "Ты выиграл телефон! Забери приз: clck.ru/abc12",
+            "Деньги срочно! До 100 000 р без проверок http://zaim.example/a",
+            "Одобрен займ 15000р, заберите: money.example",
+            "Ваша посылка задержана, оплатите пошлину: clck.ru/pay",
+        )) {
+            val v = Classifier.classify(text, unknown)
+            assertEquals(text, MsgClass.AD, v.cls); assertTrue(text, v.hidden)
+        }
+    }
+
+    @Test fun invitationsAndOffersWithLinkFromUnknownPhoneAreShown() {
+        for (text in listOf(
+            "Здравствуйте! Приглашаем вас на собеседование, подробнее на job.example/1, ждем вас",
+            "Добрый день, по объявлению: могу сделать скидку, доставка бесплатно, подробнее напишу",
+            "Ваш мастер приедет завтра. Скидка 10% на следующий вызов, подробнее: master.example",
+        )) shown(text, unknown)
+    }
+
+    @Test fun informalDoesNotSoftenShortLinkOrLure() {
+        // «Привет» на «ты», но с короткой ссылкой и призом — рассылка.
+        assertTrue(Classifier.classify("Привет! Ты выиграл приз, забери: vk.cc/abc", unknown).hidden)
+        // «Привет» на «ты» без приманки и короткой ссылки — личное.
+        shown("Привет! Смотри, что купила: shop.example/item, скидка 30%!", unknown)
     }
 
     @Test fun shortSenderAdStillHidden() {

@@ -1,6 +1,8 @@
 // Маршруты HTTP: подключение телефона, зашифрованные запросы телефона, вход браузера, лента событий, SSE.
 import http from 'node:http';
 import https from 'node:https';
+import net from 'node:net';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -13,7 +15,7 @@ import { logoServer } from './logos.js';
 import { CommandQueue, validateCommand, commandView, phoneView } from './commands.js';
 import { SetupCode } from './setup.js';
 import {
-  baseHeaders, sendJson, sendError, readJson, HttpError, clientIp, isHttps, isDirectLocal, fromLoopback, literalHost,
+  baseHeaders, sendJson, sendError, readJson, HttpError, clientIp, isHttps, isDirectLocal, fromLoopback, hostName, hostAllowed,
   RateLimiter, parseCookies, loadStatic, httpsRequiredPage, BODY_LIMIT, SMALL_BODY,
 } from './http.js';
 
@@ -32,6 +34,10 @@ const HEARTBEAT_MS = 20000;
 const MAX_EVENTS_PER_REQUEST = 200;
 const SYNC_BODY_LIMIT = 8 * 1024 * 1024; // пачка до 500 SMS целиком, в base64
 const TICK_MS = 5000;
+/** Владелец, которого не было видно столько, уступает права телефону, который был на связи последним. */
+const OWNER_IDLE = 30 * 24 * HOUR;
+/** Большое тело: пауза между порциями данных дольше этого — обрыв (408), слот освобождается. */
+const BODY_IDLE_MS = 10000;
 const COOKIE = 'pb_session';
 const PREFIX = '/api/v1/';
 /** Заголовки телефона: его id и подпись запроса (HMAC от ключа телефона) — до чтения тела больше 8 КБ. */
@@ -73,6 +79,7 @@ function cleanName(v, fallback = 'Телефон') {
 export function createApp({
   dataDir, publicDir = DEFAULT_PUBLIC, allowedHosts = [], clock = Date.now,
   browserHttp = 'deny', trustProxy = 'off', loopback = fromLoopback, log = console.log, httpsUrl = null,
+  setupFrom = [], bodyIdleMs = BODY_IDLE_MS,
 } = {}) {
   const store = new Store(dataDir);
   store.load();
@@ -82,6 +89,15 @@ export function createApp({
   const files = loadStatic(publicDir);
   const serveLogo = logoServer(publicDir);
   const hosts = new Set(allowedHosts.map((h) => h.toLowerCase()));
+  // SETUP_FROM: из каких сетей можно занять свободный сервер (пусто — из любых).
+  const setupNets = new net.BlockList();
+  for (const cidr of setupFrom) {
+    const [addr, bits] = cidr.split('/');
+    const type = net.isIPv6(addr) ? 'ipv6' : 'ipv4';
+    if (!net.isIP(addr)) throw new Error('SETUP_FROM: неверная сеть ' + cidr);
+    setupNets.addSubnet(addr, bits === undefined ? (type === 'ipv6' ? 128 : 32) : Number(bits), type);
+  }
+  const setupAllowed = (addr) => !setupFrom.length || (net.isIP(addr) ? setupNets.check(addr, net.isIPv6(addr) ? 'ipv6' : 'ipv4') : false);
 
   // pairId → {pairId, name, commit, server, at, k, sas, phoneConfirmed, approved}
   const pending = new Map();
@@ -182,26 +198,38 @@ export function createApp({
   }
 
   /**
-   * Тело запроса телефона. Без X-Phonepc-Auth — не больше SMALL_BODY. С ним сервер ещё до чтения тела проверяет
-   * подпись HMAC-SHA256(headerKey(K), "METHOD|path|ts|Content-Length") и время (±10 минут): неверная подпись — 401,
-   * тело не читается. Тело больше SMALL_BODY — только одно за раз на телефон (второе — 429 busy).
+   * Тело запроса телефона. Без X-Phonepc-Auth — не больше SMALL_BODY (большее — 426 update_app: старое приложение).
+   * С ним сервер ещё до чтения тела проверяет подпись HMAC-SHA256(headerKey(K), "METHOD|path|ts|Content-Length"):
+   * неверная — 401, тело не читается; верная, но время вне ±10 минут — 409 clock; повтор того же заголовка — 401 replay.
+   * Тело больше SMALL_BODY — только одно за раз на телефон (второе — 429 busy), с паузой между порциями не больше bodyIdleMs.
    */
   async function readPhoneBody(req, route, big) {
     const auth = req.headers[AUTH_HEADER];
-    if (auth === undefined) return readJson(req, SMALL_BODY);
+    const length = Number(req.headers['content-length']);
+    if (auth === undefined) {
+      if (big > SMALL_BODY && length > SMALL_BODY) throw new HttpError(426, 'update_app');
+      try {
+        return await readJson(req, SMALL_BODY);
+      } catch (e) {
+        if (big > SMALL_BODY && e instanceof HttpError && e.status === 413) throw new HttpError(426, 'update_app');
+        throw e;
+      }
+    }
     const dev = store.findDevice(String(req.headers[DEVICE_HEADER] || ''));
     const m = /^(\d{1,16})\.([A-Za-z0-9_-]{43})$/.exec(String(auth));
-    const length = Number(req.headers['content-length']);
     if (!dev || !m || !Number.isSafeInteger(length) || length < 0) throw new HttpError(401, 'auth');
-    if (Math.abs(Date.now() - Number(m[1])) > CLOCK_SKEW) throw new HttpError(401, 'auth');
+    const given = unb64u(m[2]);
     const mac = headerMac(headerKey(unb64u(dev.key)), req.method, route, m[1], length);
-    if (!safeEqualBuf(mac, unb64u(m[2]))) throw new HttpError(401, 'auth');
+    if (!safeEqualBuf(mac, given)) throw new HttpError(401, 'auth');
+    // Подпись верна — значит, это тот телефон: сбитые часы — 409, как и для конверта (а не «подключите заново»).
+    if (Math.abs(Date.now() - Number(m[1])) > CLOCK_SKEW) throw new HttpError(409, 'clock');
+    if (!store.rememberNonce('h' + given.toString('hex'))) throw new HttpError(401, 'replay');
     if (length <= SMALL_BODY) return readJson(req, SMALL_BODY);
     if (length > big) throw new HttpError(413, 'too_large');
     if (bigInFlight.has(dev.id)) throw new HttpError(429, 'busy');
     bigInFlight.add(dev.id);
     try {
-      return await readJson(req, big);
+      return await readJson(req, big, { idleMs: bodyIdleMs });
     } finally {
       bigInFlight.delete(dev.id);
     }
@@ -220,8 +248,24 @@ export function createApp({
     }
   }
 
-  /** Владелец — первый подключённый из оставшихся телефонов: только он (и браузер с сессией) разрешает и удаляет телефоны. */
-  const isOwner = (d) => !!d && store.devices[0] === d;
+  const seenAt = (d) => d.lastSeen || d.pairedAt || 0;
+
+  /**
+   * Владелец — первый в списке телефонов: только он (и браузер, вход которого он подтвердил) разрешает и удаляет
+   * телефоны. Если владельца не видно 30 дней (потерян, сломан), права переходят к телефону, который был на связи
+   * последним, — иначе управлять телефонами было бы некому. Вручную: tools/devices.js owner <id>.
+   */
+  function currentOwner() {
+    const first = store.devices[0];
+    if (!first || store.devices.length < 2 || Date.now() - seenAt(first) <= OWNER_IDLE) return first || null;
+    const next = store.devices.slice(1).reduce((a, b) => (seenAt(b) > seenAt(a) ? b : a));
+    if (seenAt(next) <= seenAt(first)) return first;
+    store.setOwner(next.id);
+    log(`pc-bridge: владелец «${first.name}» не выходил на связь 30 дней — владельцем стал «${next.name}»`);
+    setImmediate(broadcastState);
+    return next;
+  }
+  const isOwner = (d) => !!d && currentOwner() === d;
   /**
    * Сессия браузера управляет телефонами (разрешить, отклонить, отключить), только если её вход подтвердил
    * телефон-владелец. Сессия от другого телефона получает его права, а не больше: иначе обход S5.
@@ -237,6 +281,7 @@ export function createApp({
 
   /** Телефоны и заявки (для браузера с сессией и для подключённого телефона). */
   function devicesView() {
+    currentOwner(); // передача прав — до того, как строим список
     return { devices: store.devices.map(deviceView), pending: revealedPending().map(pendingView) };
   }
 
@@ -245,9 +290,14 @@ export function createApp({
     return { paired: !!first, deviceName: first ? first.name : null, pairedAt: first ? first.pairedAt : null };
   }
 
-  /** SSE `state`: потоки есть только у браузеров с сессией, поэтому отдаём полный список. */
+  /**
+   * SSE `state` (общий) и `devices` (свой каждому браузеру: с `manage` его сессии) — при любом изменении
+   * телефонов, заявок или владельца. Потоки есть только у браузеров с сессией.
+   */
   function broadcastState() {
-    broadcast('state', { ...publicState(), ...devicesView() });
+    const view = devicesView();
+    broadcast('state', { ...publicState(), ...view });
+    for (const st of streams) st.res.write(`event: devices\ndata: ${JSON.stringify({ ...view, manage: sessionManages(st.hash) })}\n\n`);
   }
 
   // ---------- подключение ----------
@@ -269,8 +319,10 @@ export function createApp({
     const first = !store.devices.length;
     if (first) {
       setup.ensure();
-      const r = setup.check(body.setup);
-      if (r !== 'ok') return sendError(res, 403, { missing: 'setup_required', wrong: 'setup_wrong', locked: 'setup_locked' }[r]);
+      if (!setupAllowed(ip(req))) return sendError(res, 403, 'setup_from');
+      const r = setup.check(body.setup, ip(req));
+      if (r === 'rate') return sendError(res, 429, 'rate');
+      if (r !== 'ok') return sendError(res, 403, r === 'missing' ? 'setup_required' : 'setup_wrong');
     }
     prunePending();
     const server = newKeyPair();
@@ -388,6 +440,9 @@ export function createApp({
       broadcastState();
       closeStreams();
     } else {
+      // Входы, которые подтвердил этот телефон, уходят вместе с ним (потерянный телефон — потерянные сессии).
+      const own = store.listSessions().filter(([, x]) => x.by === id).map(([hash]) => hash);
+      if (own.length) { store.removeSessions(own); closeStreams((st) => own.includes(st.hash)); }
       broadcastState();
     }
     return true;
@@ -531,8 +586,9 @@ export function createApp({
       };
     },
 
-    'sessions/revoke'(msg) {
-      const all = store.listSessions().map(([hash]) => hash);
+    /** Владелец отзывает любые сессии; другой телефон — только те, вход которых подтвердил сам. */
+    'sessions/revoke'(msg, dev) {
+      const all = store.listSessions().filter(([, x]) => isOwner(dev) || x.by === dev.id).map(([hash]) => hash);
       let hashes;
       if (msg.all === true) hashes = all;
       else if (typeof msg.id === 'string' && /^[0-9a-f]{16}$/.test(msg.id)) hashes = all.filter((h) => h.startsWith(msg.id));
@@ -787,9 +843,11 @@ export function createApp({
           return devicesPost(req, res, p, name);
         case 'devices/rename': {
           browserGuard(req);
-          requireSession(req);
+          const hash = requireSession(req);
           const body = await readJson(req, SMALL_BODY);
           const id = typeof body.id === 'string' ? body.id : '';
+          // Сессия не от владельца переименовывает только телефон, который подтвердил её вход.
+          if (!sessionManages(hash) && store.session(hash)?.by !== id) return sendError(res, 403, 'owner');
           const newName = typeof body.name === 'string' ? body.name.replace(/[\u0000-\u001f\u007f]/g, ' ').trim() : '';
           if (!newName || newName.length > NAME_MAX) return sendError(res, 400, 'name');
           if (!store.renameDevice(id, newName)) return sendError(res, 404, 'not_found');
@@ -898,9 +956,8 @@ export function createApp({
     try { url = new URL(req.url, 'http://localhost'); } catch { url = null; }
     baseHeaders(res, !!url && url.pathname.startsWith(PREFIX));
     if (!url) return sendError(res, 400, 'bad_request');
-    // DNS rebinding: имя из Host должно быть в ALLOWED_HOSTS; без списка — только IP-адрес или localhost.
-    const host = String(req.headers.host || '').toLowerCase().replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
-    if (hosts.size ? !hosts.has(host) : !literalHost(host)) return sendError(res, 421, 'host');
+    // DNS rebinding: IP-адрес и localhost — всегда; имена — из ALLOWED_HOSTS, а без него — только домашней сети и VPN.
+    if (!hostAllowed(hostName(req.headers.host), hosts)) return sendError(res, 421, 'host');
     try {
       await route(req, res, url);
     } catch (err) {
@@ -935,6 +992,7 @@ export function createApp({
       limitCommands.prune();
       prunePending();
       pruneLogins();
+      currentOwner();
     }, HOUR));
     for (const t of timers) t.unref();
   }
@@ -947,8 +1005,24 @@ export function createApp({
     for (const w of [...waiters.values()]) w.finish(false);
   }
 
+  /**
+   * Команды tools/devices.js (через admin.sock или, если сервер остановлен, напрямую): list, remove <id>, owner <id>.
+   * Выход, если владелец потерян или телефон не отвечает: сам сервер этих команд по сети не принимает.
+   */
+  function admin({ cmd, id } = {}) {
+    if (cmd === 'list') {
+      currentOwner();
+      return { ok: true, devices: store.devices.map((d) => ({ id: d.id, name: d.name, pairedAt: d.pairedAt, lastSeen: d.lastSeen || null, owner: isOwner(d) })) };
+    }
+    if (cmd !== 'remove' && cmd !== 'owner') return { ok: false, error: 'command' };
+    if (!deviceById(id)) return { ok: false, error: 'not_found' };
+    if (cmd === 'remove') removeDevice(id);
+    else { store.setOwner(id); broadcastState(); }
+    return { ok: true };
+  }
+
   /** setupCode() — текущий код настройки (null, когда телефоны есть); нужен тестам. */
-  return { handler, store, startTimers, stop, tick, setupCode: () => setup.code };
+  return { handler, store, startTimers, stop, tick, admin, setupCode: () => setup.code };
 }
 
 /** Слушать порт: tls = {cert, key} (PEM) — HTTPS, иначе HTTP. Закрытие сервера останавливает и app. */
@@ -958,7 +1032,7 @@ export function listen(app, { port = 8790, host = '0.0.0.0', tls = null } = {}) 
   server.headersTimeout = 20000;
   server.requestTimeout = 30000;
   const origClose = server.close.bind(server);
-  server.close = (cb) => { app.stop(); server.closeAllConnections?.(); return origClose(cb); };
+  server.close = (cb) => { app.stop(); app.adminServer?.close(); server.closeAllConnections?.(); return origClose(cb); };
   return new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, host, () => {
@@ -968,9 +1042,41 @@ export function listen(app, { port = 8790, host = '0.0.0.0', tls = null } = {}) 
   });
 }
 
-/** Создать app и запустить один сервер (HTTP или, с tls, HTTPS). Остальные параметры — как у createApp. */
+/**
+ * Сокет команд для tools/devices.js: <data>/admin.sock. Папка данных — права 700, сокет — 600: войти может только
+ * пользователь службы (и root). Одна строка JSON в каждую сторону.
+ */
+export function listenAdmin(app, dataDir) {
+  const file = path.join(dataDir, 'admin.sock');
+  fs.rmSync(file, { force: true }); // остался от прошлого запуска
+  const server = net.createServer((sock) => {
+    let buf = '';
+    sock.setEncoding('utf8');
+    sock.setTimeout(5000, () => sock.destroy());
+    sock.on('data', (d) => {
+      buf += d;
+      if (buf.length > 4096) { sock.destroy(); return; }
+      const i = buf.indexOf('\n');
+      if (i < 0) return;
+      let out;
+      try { out = app.admin(JSON.parse(buf.slice(0, i))); } catch { out = { ok: false, error: 'bad_request' }; }
+      sock.end(JSON.stringify(out) + '\n');
+    });
+    sock.on('error', () => {});
+  });
+  const old = process.umask(0o177);
+  try { server.listen(file); } finally { process.umask(old); }
+  server.on('listening', () => { try { fs.chmodSync(file, 0o600); } catch { /* сокет уже закрыт */ } });
+  server.on('error', (e) => console.error('pc-bridge: admin.sock: ' + e.message));
+  server.unref();
+  app.adminServer = server;
+  return server;
+}
+
+/** Создать app и запустить один сервер (HTTP или, с tls, HTTPS) и сокет команд. Остальные параметры — как у createApp. */
 export function startServer({ port = 8790, host = '0.0.0.0', dataDir = './data', tls = null, ...opts } = {}) {
   const app = createApp({ dataDir, ...opts });
   app.startTimers();
+  listenAdmin(app, app.store.dir);
   return listen(app, { port, host, tls });
 }

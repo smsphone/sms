@@ -5,9 +5,11 @@
 //   TLS_CERT, TLS_KEY — файлы PEM: тогда ещё и HTTPS на TLS_PORT (8791);
 //   BROWSER_HTTP — deny (по умолчанию: страница и вход браузера только по HTTPS или с этой машины) | allow;
 //   TRUST_PROXY — off (по умолчанию) | loopback: верить X-Forwarded-Proto/For от прокси на этой машине.
-//   Без ALLOWED_HOSTS сервер отвечает только на IP-адрес или localhost в заголовке Host (защита от DNS rebinding).
+//   Host (защита от DNS rebinding): IP-адрес и localhost — всегда; имена — из ALLOWED_HOSTS, а без него —
+//   только *.local, *.home.arpa, *.lan, *.internal, *.ts.net;
+//   SETUP_FROM — необязательно: сети (CIDR через запятую), из которых можно подключить первый телефон.
 import fs from 'node:fs';
-import { createApp, listen } from './lib/app.js';
+import { createApp, listen, listenAdmin } from './lib/app.js';
 
 const env = process.env;
 const port = Number(env.PORT || 8790);
@@ -17,6 +19,7 @@ const dataDir = env.DATA_DIR || './data';
 const allowedHosts = (env.ALLOWED_HOSTS || '').split(',').map((s) => s.trim()).filter(Boolean);
 const browserHttp = (env.BROWSER_HTTP || 'deny').toLowerCase();
 const trustProxy = (env.TRUST_PROXY || 'off').toLowerCase();
+const setupFrom = (env.SETUP_FROM || '').split(',').map((s) => s.trim()).filter(Boolean);
 
 function fail(text) {
   console.error('pc-bridge: ' + text);
@@ -43,15 +46,17 @@ const httpsUrl = tls ? (req) => {
   return /^[A-Za-z0-9.\-[\]:]+$/.test(name) ? `https://${name}:${tlsPort}/` : null;
 } : null;
 
-const app = createApp({ dataDir, allowedHosts, browserHttp, trustProxy, httpsUrl });
+let app;
+try { app = createApp({ dataDir, allowedHosts, browserHttp, trustProxy, httpsUrl, setupFrom }); } catch (e) { fail(e.message); }
 app.startTimers();
+listenAdmin(app, app.store.dir);
 const servers = [await listen(app, { port, host })];
 console.log(`pc-bridge: HTTP ${host}:${servers[0].port}, данные в ${dataDir}`);
 if (tls) {
   servers.push(await listen(app, { port: tlsPort, host, tls }));
   console.log(`pc-bridge: HTTPS ${host}:${servers[1].port}`);
 }
-if (!allowedHosts.length) console.log('pc-bridge: ALLOWED_HOSTS не задан — принимаются только запросы на IP-адрес или localhost');
+if (!allowedHosts.length) console.log('pc-bridge: ALLOWED_HOSTS не задан — по имени принимаются только *.local, *.home.arpa, *.lan, *.internal, *.ts.net');
 if (browserHttp === 'allow') console.log('pc-bridge: BROWSER_HTTP=allow — вход браузера по обычному HTTP разрешён (небезопасно в общей сети)');
 
 for (const sig of ['SIGINT', 'SIGTERM']) {

@@ -4,14 +4,29 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomCode8, safeEqual } from './crypto.js';
 
-/** Неверных кодов в час со всех адресов вместе; дальше подключение первого телефона закрыто. */
-export const SETUP_MAX_WRONG = 20;
+/** Неверных кодов с одного адреса (IPv6 — с одной сети /64), после которых адрес ждёт SETUP_IP_LOCK_MS. */
+export const SETUP_IP_TRIES = 5;
+export const SETUP_IP_LOCK_MS = 15 * 60000;
+/** Неверных кодов в час со всех адресов вместе: дальше — «подождите» (429), пока час не пройдёт. */
+export const SETUP_GLOBAL_MAX = 60;
 const HOUR = 3600000;
+
+/** Ключ адреса для подсчёта попыток: IPv4 целиком, IPv6 — первые 64 бита. */
+export function ipKey(ip) {
+  const s = String(ip || '').toLowerCase();
+  if (!s.includes(':')) return s;
+  const [head, tail = ''] = s.split('::');
+  const h = head ? head.split(':') : [];
+  const t = tail ? tail.split(':') : [];
+  const full = s.includes('::') ? [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill('0'), ...t] : h;
+  return full.slice(0, 4).map((x) => x.replace(/^0+(?=.)/, '')).join(':') + '::/64';
+}
 
 /**
  * Неверные попытки код не меняют: иначе чужой мог бы менять его быстрее, чем владелец его вводит.
- * Новый код — при запуске сервера, после удаления последнего телефона и после блокировки,
- * когда владелец удалил файл setup-code (или перезапустил сервер).
+ * Новый код — при запуске свободного сервера и после удаления последнего телефона.
+ * Перебор с одного адреса закрывается на 15 минут, со всей сети — ограничивается до 60 неверных в час;
+ * владельца, который вводит код со своего адреса, чужие попытки надолго не запирают.
  */
 export class SetupCode {
   constructor(dir, log = console.log, clock = Date.now) {
@@ -19,48 +34,61 @@ export class SetupCode {
     this.log = log;
     this.clock = clock;
     this.code = null;
-    this.wrong = []; // время неверных попыток за последний час
-    this.locked = false;
+    this.reset();
   }
 
-  /** Новый код: старый перестаёт действовать, счётчик и блокировка сбрасываются. */
+  reset() {
+    this.perIp = new Map(); // ключ адреса → {wrong, until}
+    this.wrong = []; // время неверных попыток со всех адресов за последний час
+  }
+
+  /** Новый код: старый перестаёт действовать, счётчики сбрасываются. */
   rotate() {
     this.code = randomCode8();
-    this.wrong = [];
-    this.locked = false;
+    this.reset();
     const tmp = `${this.file}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, this.code + '\n', { mode: 0o600 });
     fs.renameSync(tmp, this.file);
     this.log(`pc-bridge: код настройки для первого телефона: ${this.code} (он же в ${this.file})`);
   }
 
-  /** Сервер свободен — нужен код; если его ещё нет, создаём. Заблокированный код ждёт удаления файла. */
+  /** Сервер свободен — нужен код; если его ещё нет, создаём. */
   ensure() {
-    if (this.locked && !fs.existsSync(this.file)) this.rotate();
     if (!this.code) this.rotate();
   }
 
   /** Телефон подключился: код больше не нужен. */
   clear() {
     this.code = null;
-    this.wrong = [];
-    this.locked = false;
+    this.reset();
     fs.rmSync(this.file, { force: true });
   }
 
-  /** Проверить код за постоянное время. 'ok' | 'missing' | 'wrong' | 'locked'. */
-  check(value) {
+  /**
+   * Проверить код за постоянное время. 'ok' | 'missing' | 'wrong' | 'rate'.
+   * Адрес, исчерпавший попытки, получает 'wrong', даже не сравнивая код: подбирать с него бесполезно.
+   */
+  check(value, ip) {
     this.ensure();
-    if (this.locked) return 'locked';
     if (typeof value !== 'string' || !value) return 'missing';
-    if (safeEqual(value.replace(/\s+/g, ''), this.code)) return 'ok';
     const now = this.clock();
+    const key = ipKey(ip);
+    const st = this.perIp.get(key);
+    if (st && st.until > now) return 'wrong';
     this.wrong = this.wrong.filter((t) => now - t < HOUR);
+    if (this.wrong.length >= SETUP_GLOBAL_MAX) return 'rate';
+    if (safeEqual(value.replace(/\s+/g, ''), this.code)) return 'ok';
     this.wrong.push(now);
-    if (this.wrong.length >= SETUP_MAX_WRONG) {
-      this.locked = true;
-      this.log(`pc-bridge: ВНИМАНИЕ: ${SETUP_MAX_WRONG} неверных кодов настройки за час — подключение первого телефона заблокировано. `
-        + `Чтобы получить новый код, удалите ${this.file} или перезапустите сервер.`);
+    const prev = st && !st.until ? st.wrong : 0; // после истёкшей паузы счёт начинается заново
+    const next = { wrong: prev + 1, until: 0 };
+    if (next.wrong >= SETUP_IP_TRIES) {
+      next.wrong = 0;
+      next.until = now + SETUP_IP_LOCK_MS;
+      this.log(`pc-bridge: ${SETUP_IP_TRIES} неверных кодов настройки с ${key} — этот адрес ждёт 15 минут`);
+    }
+    this.perIp.set(key, next);
+    if (this.wrong.length === SETUP_GLOBAL_MAX) {
+      this.log(`pc-bridge: ${SETUP_GLOBAL_MAX} неверных кодов настройки за час со всей сети — подключение первого телефона приостановлено до конца часа`);
     }
     return 'wrong';
   }

@@ -472,7 +472,12 @@ class Feed {
       try { s = JSON.parse(m.data); } catch { return; }
       if (!s.paired) { refresh(); return; }
       this.st.deviceName = s.deviceName;
-      if (Array.isArray(s.devices)) this.applyDevices(s);
+    });
+    // Телефоны, заявки и права этой сессии (manage): сервер шлёт при любом их изменении, в том числе смене владельца.
+    es.addEventListener('devices', (m) => {
+      let d;
+      try { d = JSON.parse(m.data); } catch { return; }
+      if (Array.isArray(d.devices)) this.applyDevices(d);
     });
   }
 
@@ -612,7 +617,7 @@ class Feed {
   }
 
   applyDevices({ devices, pending, manage }) {
-    // manage приходит только в ответе GET /devices (SSE его не несёт): права этой сессии не меняются на лету.
+    // manage — в ответе GET /devices и в SSE `devices`: после смены владельца кнопки появляются и прячутся сами.
     if (manage !== undefined) this.manage = manage;
     this.devices = devices || [];
     this.devMap = new Map(this.devices.map((d) => [d.id, d]));
