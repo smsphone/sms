@@ -104,7 +104,7 @@ class ClassifierSafetyTest {
 
     @Test fun personalMessagesWithLinkFromUnknownPhoneAreShown() {
         shown("Привет, это я с нового номера. Фото с праздника тут: photos.example/1", stranger)
-        shown("Мама, купила тебе подарок! Скидка была 30%, смотри shop.example/item", stranger)
+        shown("Купила тебе подарок! Скидка была 30%, смотри shop.example/item", stranger)
     }
 
     // --- Третий разбор: «Приветствуем» — не «привет», ссылка считается только рядом с приманкой ---
