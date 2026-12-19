@@ -1,0 +1,131 @@
+package app.phoneapps.sms.smart
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+/**
+ * Что классификатор не должен прятать и на чём не должен тормозить. Тексты и номера вымышлены,
+ * отправитель-банк — условный («Банк»), без названий настоящих банков.
+ */
+class ClassifierSafetyTest {
+    private val bank = SenderInfo(
+        "BANK", Senders.Kind.ALPHA, null, BankMatch(listOf("Банк")), Official("Банк", listOf("0000"), emptyList(), emptyList(), ""), null, false, false,
+    )
+    private val stranger = SenderInfo("+70000000505", Senders.Kind.PHONE, null, null, null, null, false, false)
+    private val contact = stranger.copy(contactName = "Контакт")
+    private val shop = SenderInfo("SHOP", Senders.Kind.ALPHA, null, null, null, null, false, false)
+
+    private fun shown(text: String, s: SenderInfo) = assertFalse(text, Classifier.classify(text, s).hidden)
+
+    // --- Банк: безопасность и операции не прячутся ---
+
+    @Test fun blockedCardFromBankIsShown() {
+        val v = Classifier.classify("Ваша карта заблокирована. Узнайте подробнее в приложении", bank)
+        assertEquals(MsgClass.SECURITY, v.cls); assertFalse(v.hidden)
+    }
+
+    @Test fun newDeviceLoginFromBankIsShown() {
+        val v = Classifier.classify("Вход в приложение с нового устройства. Если это не вы, позвоните по номеру на карте. Подробнее в приложении!", bank)
+        assertEquals(MsgClass.SECURITY, v.cls); assertFalse(v.hidden)
+    }
+
+    @Test fun suspiciousOperationFromBankIsShown() {
+        shown("Ваша карта временно заблокирована из-за подозрительной операции. Подробнее в приложении", bank)
+    }
+
+    @Test fun operationWithAdMarkFromBankIsShown() {
+        val v = Classifier.classify("Покупка 1 250 ₽. Баланс 10 000 ₽. Кредитная карта с лимитом до 500 000 ₽ — оформите! Реклама", bank)
+        assertEquals(MsgClass.OPERATION, v.cls); assertFalse(v.hidden)
+    }
+
+    @Test fun operationWithCardMaskAndAdFromBankIsShown() {
+        val v = Classifier.classify("Оплата 300 р. карта *0000. Скидки и кешбэк до 30% — подключите! Реклама", bank)
+        assertEquals(MsgClass.OPERATION, v.cls); assertFalse(v.hidden)
+    }
+
+    @Test fun plainBankAdIsStillHidden() {
+        assertTrue(Classifier.classify("Кешбэк до 30% у партнёров! Подробнее в приложении. Реклама", bank).hidden)
+        // Похоже на «блокировку», но с пометкой «Реклама» — это реклама.
+        assertTrue(Classifier.classify("Защитите карту от блокировки: подключите услугу со скидкой! Реклама", bank).hidden)
+    }
+
+    @Test fun lookalikeSenderGetsNoTrust() {
+        val fake = SenderInfo("BANK0", Senders.Kind.ALPHA, null, null, null, "Банк", false, false)
+        val v = Classifier.classify("Покупка 1 250 ₽. Баланс 10 000 ₽. Оформите кредит! Реклама", fake)
+        assertTrue(v.hidden); assertTrue(v.danger)
+    }
+
+    // --- Живые номера и контакты: личные сообщения не прячутся ---
+
+    @Test fun greetingFromUnknownPhoneIsShown() {
+        val v = Classifier.classify("Поздравляем с днём рождения! Подарок ждёт тебя дома", stranger)
+        assertEquals(MsgClass.PERSONAL, v.cls); assertFalse(v.hidden)
+    }
+
+    @Test fun chatAboutShopFromUnknownPhoneIsShown() {
+        shown("Привет! Приходи сегодня, скидки в магазине до конца недели, подарок купила!", stranger)
+    }
+
+    @Test fun greetingFromContactIsShown() {
+        shown("Привет! Поздравляем с днём рождения! Подарок ждёт, приходи в кино, смотрите фильм уже сейчас", contact)
+    }
+
+    @Test fun markedAdFromUnknownPhoneIsHidden() {
+        assertTrue(Classifier.classify("Скидки до 50% только сегодня! Переходите в магазин. Реклама", stranger).hidden)
+    }
+
+    @Test fun heavyAdFromUnknownPhoneIsHidden() {
+        assertTrue(Classifier.classify("Акция! Скидки и бонусы, кешбэк 10%, оформите карту уже сейчас, успейте!", stranger).hidden)
+    }
+
+    @Test fun shortSenderAdStillHidden() {
+        assertTrue(Classifier.classify("Скидки только сегодня! Подробнее на сайте", shop).hidden)
+    }
+
+    // --- Длинные тексты: время ограничено ---
+
+    private fun fast(body: String) {
+        val t0 = System.nanoTime()
+        Classifier.classify(body, stranger)
+        val ms = (System.nanoTime() - t0) / 1_000_000
+        assertTrue("${body.length} символов: $ms мс", ms < 1_500)
+    }
+
+    @Test fun longBodiesAreFast() {
+        for (n in listOf(2_000, 8_000, 16_000, 64_000)) {
+            fast("1 ".repeat(n / 2))
+            fast("a".repeat(n))
+            fast("код " + "1 ".repeat(n / 2))
+            fast("код ".repeat(n / 4))
+            fast("1 р ".repeat(n / 4))
+        }
+    }
+
+    @Test fun moneyStillFoundAfterFix() {
+        assertEquals(MsgClass.OPERATION, Classifier.classify("Списание 1 500 ₽. Остаток 3 200 ₽", bank).cls)
+        assertEquals(MsgClass.OPERATION, Classifier.classify("Перевод 5000р. Баланс 12000р", bank).cls)
+        assertEquals(MsgClass.OPERATION, Classifier.classify("Зачисление 1 000 000,50 руб. Баланс 1 000 100 р.", bank).cls)
+    }
+
+    @Test fun codeAtTheEndOfLongTextIsIgnored() {
+        // Разбираются только первые MAX_CHARS символов.
+        assertNull(Classifier.classify("а ".repeat(Classifier.MAX_CHARS) + "Код подтверждения: 000000", stranger).code)
+        assertEquals("000000", Classifier.classify("Код подтверждения: 000000", stranger).code)
+    }
+
+    // --- Реестр: «+900» — не короткий номер банка ---
+
+    @Test fun plusShortIsNotBankSender() {
+        val assets = File("src/main/assets")
+        val reg = BankRegistry(File(assets, "bank_senders.json").readText(), File(assets, "bank_official.json").readText())
+        val short = "900"
+        assertTrue(reg.match(short, Senders.kind(short)) != null)
+        assertNull(reg.match("+$short", Senders.kind("+$short")))
+        assertTrue(reg.lookalike("+$short", Senders.kind("+$short")) != null)
+        assertNull(reg.lookalike(short, Senders.kind(short)))
+    }
+}

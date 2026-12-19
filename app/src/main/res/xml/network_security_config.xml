@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Обычный HTTP нужен только для своего сервера «Компьютер» в домашней сети (у адресов 192.168.x.x нет сертификата).
+  Какие адреса разрешены, проверяет код (pc/PcAddress: только частные сети и VPN, в том числе после разрешения имени),
+  а запросы телефона шифруются самим приложением (AES-GCM). Обновления с GitHub — только HTTPS.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

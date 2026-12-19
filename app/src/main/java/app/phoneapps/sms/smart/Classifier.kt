@@ -1,0 +1,223 @@
+package app.phoneapps.sms.smart
+
+enum class MsgClass(val label: String) {
+    OTP("Код"), OPERATION("Операция"), SECURITY("Безопасность"), AD("Реклама"),
+    PERSONAL("Личное"), SERVICE("Уведомление"), NONE("")
+}
+
+enum class RiskLevel { WARN, DANGER }
+data class Risk(val level: RiskLevel, val text: String)
+
+data class Verdict(
+    val cls: MsgClass,
+    val hidden: Boolean,
+    val reasons: List<String>,
+    val code: String?,
+    val risks: List<Risk>,
+    val userSet: Boolean = false,
+) {
+    val danger get() = risks.any { it.level == RiskLevel.DANGER }
+    companion object { val NONE = Verdict(MsgClass.NONE, false, emptyList(), null, emptyList()) }
+}
+
+/**
+ * Разбор текста SMS на устройстве, без отправки текста наружу.
+ * Порядок по ТЗ: код и операция пропускаются всегда (даже с рекламным хвостом),
+ * реклама скрывается только по набору признаков, неуверенность — не спам.
+ * Словари общие: типовые слова банковских уведомлений и рекламных рассылок, без названий отдельных сервисов.
+ */
+object Classifier {
+    private const val NL = "(?<![\\p{L}\\p{N}])" // начало слова для кириллицы и латиницы
+    private const val NR = "(?![\\p{L}])"           // конец слова
+    private fun rx(p: String) = Regex(p, RegexOption.IGNORE_CASE)
+
+    // --- Коды ---
+    private val codeWord = rx("${NL}(?<!промо)(?<!promo)(код|code|пароль|password|kod|parol)")
+    private val notOtpAfterCode = rx("^\\S*\\s*(скидк|на скидку|акци|купон|подар|промо|регион|города|страны|участник)")
+    private val digitCode = Regex("(?<![\\d*•])(?<!\\d[.,])(?<!\\d-)(\\d{4,8}|\\d{3}[- ]\\d{3})(?!\\d|[.,]\\d|-\\d|\\s?(?:руб|р\\.|₽|%|rub))")
+    /** «5866 — введите…», «1234 is your code»: код в самом начале сообщения. */
+    private val leadingCode = rx("^\\s*(?:<#>\\s*)?(\\d{4,8})\\s*[-–—:]?\\s*(введите|это ваш|is your|ваш код|код\\s)")
+    private val cardHint = rx("(карт\\S*|card|mir|visa|счет\\S*|счёт\\S*|договор\\S*|\\*|•|ecmc)\\s*[-:№]?\\s*$")
+
+    // --- Операции ---
+    private val opPrimary = rx("${NL}(покупк|оплат|списан|зачислен|перевод|поступ(ил|лен)|пополнен|снят|возврат|платеж|платёж|выдача|начислен|отмена операц|purchase|payment)")
+    private val opSecondary = rx("${NL}(баланс|доступно|остаток)")
+    /**
+     * Сумма: «1 250 ₽», «5000р». Начало — не посреди числа (иначе на «1 1 1 1 …» поиск квадратичный),
+     * длина числа ограничена: самые длинные суммы вида «1 000 000 000,00».
+     */
+    private val money = rx("(?<!\\d)(?<!\\d\\s)\\d[\\d\\s]{0,15}(?:[.,]\\d{1,2})?\\s?(?:₽|руб|rub|rur|[рp]\\.?(?![\\p{L}]))")
+    /** Маска карты в операции: «*1234», «•1234», «MIR-1234». */
+    private val cardMask = rx("([*•]\\s?\\d{4}(?!\\d)|(mir|visa|ecmc)[-\\s]?\\d{4}(?!\\d))")
+    /** Перед суммой «до», «от», «получите» — это предложение, а не операция («до 500 000 ₽», «от 999р»). */
+    private val offerBefore = rx("(${NL}до|${NL}от|у вас есть|получите|пришл[её]м|кредит\\S*|лимит\\S*)\\s*[-–—]?\\s*$")
+
+    private val security = rx("(парол\\S* изменен|изменен\\S* парол|вход в |вход с |новое устройств|заблокирован|блокировк|подозрительн|если (это )?(были |входили )?не вы|смена номера|изменен\\S* номер|выпущена карта|доступ к (личному )?кабинет|добавлена в)")
+
+    // --- Реклама ---
+    private val adStrong = listOf("реклама", "erid", "промокод", "предодобр", "отписат", "отказаться от рассылки", "стоп на ")
+    private val adStrongAnywhere = listOf("розыгрыш") // «мегарозыгрыш»
+    private val adNormal = listOf(
+        "кредит", "займ", "заем", "заём", "ипотек", "ставк", "кэшбэк", "кешбэк", "cashback", "акци", "скидк",
+        "распродаж", "выгодн", "предложени", "подарок", "подарк", "бонус", "оформите", "оформить", "успейте",
+        "только сегодня", "специальн", "персональн", "бесплатн", "переходите", "подробнее", "узнайте",
+        "получите", "получайте", "приглаша", "выиграй", "лимит", "вклад", "доходност", "страховк", "без процентов",
+        "под 0", "одобрен", "на выгодных", "до конца", "закажите", "покупайте", "дарим", "смотрите", "подключите",
+        "подключайтесь", "подписк", "посоветуйте", "пришлем", "пришлём", "на любые цели", "на ваши цели", "рассрочк",
+        "персональные условия", "специальной цене", "невероятн", "цены от", "новинки", "хиты", "опрос", "пройдите",
+        "подайте заявку", "выберите", "выбирайте", "включите", "попробуйте", "приготовили", "специально для вас",
+        "не пропустите", "ждем вас", "ждут вас", "в подарок", "поздравляем", "преимуществ", "уже сейчас", "прямо сейчас",
+        "без лишних", "без справок", "развлечени", "без комиссии", "на любые покупки", "победител", "победили",
+        "участвуйте", "заходите", "присоединяйтесь", "без переплат",
+        "премьер", "сериал", "фильм", "кино", "трансляци", "документальн", "подборк", "коллекци", "турнир",
+    )
+    private val adAnywhere = listOf("скидк", "акци") // «мегаскидки», «суперакция»
+    private val adRx = (adStrong + adNormal).associateWith { rx(NL + Regex.escape(it)) } +
+        (adStrongAnywhere + adAnywhere).associateWith { rx(Regex.escape(it)) }
+    private val strongSet = (adStrong + adStrongAnywhere).toSet()
+    /** «−500 ₽», «-20%»: скидка в тексте. */
+    private val discount = Regex("(?<![\\p{L}\\p{N}])[-−–]\\s?\\d+\\s?(₽|%|руб)")
+    /** «по коду LETO», «по промокоду»: код скидки, а не код входа. */
+    private val promoCode = rx("по (промо)?коду\\s+(?!подтвер|из\\s|в\\s|sms|смс)[a-zа-я][a-zа-я0-9]{2,}")
+    /** «У вас есть 500 ₽ на …», «500 бонусов»: подаренный баланс магазина. */
+    private val giftBalance = rx("у вас есть\\s+\\d[\\d\\s]*\\s?(₽|руб|бонус|балл)")
+    private val percent = Regex("\\d\\s?%")
+
+    // --- Риски ---
+    private val linkRx = rx("(https?://[^\\s]+|www\\.[^\\s]+|(?<![@\\w.])[a-z0-9][a-z0-9.-]{0,60}\\.(ru|рф|su|com|net|org|info|online|site|xyz|top|me|io|app|pro|club|link|ly|cc|shop|store|website|space|biz|live|click)(/[^\\s]*)?)")
+    private val shorteners = setOf("clck.ru", "bit.ly", "tinyurl.com", "vk.cc", "goo.su", "cutt.ly", "is.gd", "t.ly", "rebrand.ly", "u.to", "onpoc.ru", "mrktlg.com", "ya.cc")
+    private val phoneRx = Regex("(\\+7|8)[\\s(-]*\\d{3}[\\s)-]*\\d{3}[\\s-]*\\d{2}[\\s-]*\\d{2}")
+    private val callVerb = rx("(позвоните|перезвоните|звоните|свяжитесь|наберите|обратитесь)")
+    private val codeReq = rx("(?<!не )(?<!никому не )(сообщите|назовите|продиктуйте|скажите|отправьте|перешлите|введите на сайте)[^.\\n]{0,25}(код|пароль|cvv|cvc|данные карты)")
+    private val pressure = rx("(безопасн\\S* сч[её]т|резервн\\S* сч[её]т|служб\\S* безопасности|сотрудник\\S* (цб|центробанка|банка россии|полиции|фсб)|декларировани|переведите (деньги|средства)|срочно)")
+    private val appInstall = rx("(установите|скачайте|обновите)[^.\\n]{0,30}(приложени|apk|программ)")
+    private val bankClaim = rx("(сбер|втб|т-банк|тинькофф|альфа-банк|газпромбанк|райффайзен|почта банк|совкомбанк|россельхозбанк|мтс банк|озон банк|ozon банк|яндекс банк|${NL}банк(а|е|у|ом)?${NR}|ваша карта|по вашей карте|ваш сч[её]т)")
+
+    /** Разбираем только начало: признаки SMS — в первых строках, а очень длинный текст не должен тормозить список. */
+    const val MAX_CHARS = 2000
+
+    fun classify(raw: String, sender: SenderInfo): Verdict {
+        val t = raw.take(MAX_CHARS).lowercase().replace('ё', 'е')
+        val code = findCode(t)
+
+        val reasons = ArrayList<String>()
+        var ad = 0
+        var strong = false
+        for ((w, r) in adRx) if (r.containsMatchIn(t)) {
+            reasons += w
+            if (w in strongSet) { ad += 2; strong = true } else ad += 1
+        }
+        if (percent.containsMatchIn(t) || t.contains("без %")) { ad += 1; reasons += "%" }
+        if (discount.containsMatchIn(t)) { ad += 1; reasons += "скидка" }
+        if (promoCode.containsMatchIn(t)) { ad += 2; strong = true; reasons += "код скидки" }
+        if (giftBalance.containsMatchIn(t)) { ad += 1; reasons += "баланс в подарок" }
+        if ('!' in t) { ad += 1; reasons += "!" }
+
+        val amount = hasOperationAmount(t)
+        val primary = opPrimary.containsMatchIn(t)
+        val isOp = amount && (primary || (opSecondary.containsMatchIn(t) && ad < 2))
+        val isSec = security.containsMatchIn(t)
+
+        // Порог скрытия зависит от отправителя. Рекламу по закону помечают «Реклама»/erid (сильный признак).
+        // Контакт: только с сильным признаком. Живой номер: сильный признак или очень много слов рассылки —
+        // поздравление «Подарок ждёт! Поздравляем» от незнакомого номера не прячем.
+        val adEnough = when {
+            sender.contactName != null -> strong && ad >= 4
+            sender.kind == Senders.Kind.PHONE -> (strong && ad >= 3) || ad >= 5
+            else -> ad >= 2
+        }
+        // Банк из реестра (или отправитель, которому доверяет пользователь): блокировку, вход с нового устройства
+        // и операцию с остатком или картой не прячем, даже с рекламным хвостом («… Реклама»).
+        // Без пометки «Реклама» сообщение о безопасности тоже не прячем, сколько бы в нём ни было «подробнее».
+        val trusted = sender.isBank && sender.lookalikeOf == null
+        val opEvidence = isOp && (opSecondary.containsMatchIn(t) || cardMask.containsMatchIn(t))
+        val cls = when {
+            code != null -> MsgClass.OTP
+            trusted && opEvidence -> MsgClass.OPERATION
+            trusted && isSec && !strong -> MsgClass.SECURITY
+            isOp && !(strong && ad >= 4) && !(ad >= 4 && !primary) -> MsgClass.OPERATION
+            isSec && ad < 2 -> MsgClass.SECURITY
+            adEnough -> MsgClass.AD
+            sender.kind == Senders.Kind.PHONE -> MsgClass.PERSONAL
+            else -> MsgClass.SERVICE
+        }
+        return Verdict(
+            cls = cls,
+            hidden = cls == MsgClass.AD,
+            reasons = if (cls == MsgClass.AD) reasons.distinct() else emptyList(),
+            code = code,
+            risks = risks(t, sender, cls),
+        )
+    }
+
+    private fun hasOperationAmount(t: String) = money.findAll(t).any { m ->
+        !offerBefore.containsMatchIn(t.substring((m.range.first - 12).coerceAtLeast(0), m.range.first))
+    }
+
+    private fun findCode(t: String): String? {
+        leadingCode.find(t)?.let { return it.groupValues[1] }
+        for (m in codeWord.findAll(t)) {
+            val after = t.substring(m.range.last + 1, (m.range.last + 21).coerceAtMost(t.length))
+            if (notOtpAfterCode.containsMatchIn(after)) continue
+            val from = (m.range.first - 40).coerceAtLeast(0)
+            val to = (m.range.last + 60).coerceAtMost(t.length)
+            val window = t.substring(from, to)
+            val best = digitCode.findAll(window)
+                .filterNot { d -> cardHint.containsMatchIn(window.substring(0, d.range.first).takeLast(10)) }
+                .minByOrNull { d -> kotlin.math.abs(from + d.range.first - m.range.first) }
+            if (best != null) return best.value.filter { it.isDigit() }
+        }
+        return null
+    }
+
+    /** Домен ссылки без схемы, www и пути: «https://s.sber.ru/x» → «s.sber.ru». */
+    fun host(link: String) = link.lowercase().removePrefix("https://").removePrefix("http://").removePrefix("www.")
+        .substringBefore('/').substringBefore('?').trimEnd('.', ',', ')', ':', ';')
+
+    private fun risks(t: String, s: SenderInfo, cls: MsgClass): List<Risk> {
+        val out = ArrayList<Risk>()
+        val knownBank = s.isBank && s.lookalikeOf == null
+        val claimsBank = bankClaim.containsMatchIn(t)
+        // Служба доставки карт пишет «на встречу с … банком»: это не подделка банка, но и не сам банк.
+        val courier = s.org?.cardDelivery == true && s.lookalikeOf == null
+        val impostor = s.lookalikeOf != null || (!knownBank && !courier && s.contactName == null && claimsBank)
+
+        s.lookalikeOf?.let {
+            out += Risk(RiskLevel.DANGER, "Имя отправителя похоже на «$it», но не совпадает с настоящим. Так выглядит подделка.")
+        }
+        if (codeReq.containsMatchIn(t)) out += if (knownBank)
+            Risk(RiskLevel.WARN, "В сообщении сказано, что код можно назвать. Называйте его, только если сами звонили в банк.")
+        else Risk(RiskLevel.DANGER, "Просят сообщить код или данные карты. Банки этого никогда не просят.")
+        if (pressure.containsMatchIn(t)) out += Risk(RiskLevel.DANGER, "Похоже на схему мошенников: «безопасный счёт», «служба безопасности», срочность.")
+        if (appInstall.containsMatchIn(t) && !knownBank) out += Risk(RiskLevel.DANGER, "Просят установить приложение по ссылке. Банковские приложения ставят только из магазина приложений.")
+
+        if (callVerb.containsMatchIn(t)) phoneRx.find(t)?.let { m ->
+            val digits = m.value.filter(Char::isDigit).let { if (it.startsWith("8")) "7" + it.drop(1) else it }
+            fun norm(p: String) = p.filter(Char::isDigit).let { if (it.startsWith("8")) "7" + it.drop(1) else it }
+            val official = s.official?.let { o -> (o.phones + o.callsFrom).any { p -> norm(p) == digits } } == true ||
+                (courier && s.org!!.phones.any { norm(it) == digits })
+            if (!official) out += when {
+                courier -> Risk(RiskLevel.WARN, "Номер представителя службы доставки карт. Встречу сверьте в приложении банка или по номеру с карты. Коды из SMS представителю не называйте.")
+                else -> Risk(if (knownBank) RiskLevel.WARN else RiskLevel.DANGER, "Просят позвонить по номеру из сообщения. Не звоните по номерам из SMS.")
+            }
+        }
+
+        for (m in linkRx.findAll(t)) {
+            val host = host(m.value)
+            val base = host.split('.').takeLast(2).joinToString(".")
+            val risk = when {
+                base in shorteners || host in shorteners -> Risk(if (impostor) RiskLevel.DANGER else RiskLevel.WARN, "Короткая ссылка $host скрывает настоящий адрес.")
+                impostor -> Risk(RiskLevel.DANGER, "Ссылка $host в сообщении, похожем на подделку банка.")
+                knownBank && s.official != null && s.official.domains.isNotEmpty() && !s.official.ownsDomain(host) ->
+                    Risk(RiskLevel.WARN, "Ссылка ведёт не на сайт банка: $host.")
+                s.kind == Senders.Kind.PHONE && s.contactName == null -> Risk(RiskLevel.WARN, "Ссылка от незнакомого номера: $host. Не вводите там данные карты и коды.")
+                else -> null
+            }
+            if (risk != null) { out += risk; break }
+        }
+        if (impostor && s.lookalikeOf == null && (out.isNotEmpty() || cls == MsgClass.SECURITY)) {
+            out.add(0, Risk(RiskLevel.DANGER, "Пишут от имени банка, но отправитель не из реестра банков."))
+        }
+        return out
+    }
+}

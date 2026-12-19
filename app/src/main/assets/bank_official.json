@@ -1,0 +1,417 @@
+{
+ "checked": "2026-12-18",
+ "note": "Номер или имя на экране можно подделать. domains — официальные сайты и короткие домены крупных банков: ссылки на них не вызывают предупреждения. Список общий, не зависит от банков владельца телефона. Логотипы (assets/logos) взяты с официальных сайтов банков и общедоступных сервисов значков сайтов, только для узнавания отправителя.",
+ "banks": [
+  {
+   "bank": "СберБанк",
+   "short": [
+    "900"
+   ],
+   "phones": [
+    "88005555550"
+   ],
+   "callsFrom": [
+    "900"
+   ],
+   "src": "ФПА, РИА 02.2026; Сбер: «запишите 900 в контакты»",
+   "domains": [
+    "sberbank.ru",
+    "sber.ru",
+    "sberbank.com"
+   ],
+   "extraSenders": [
+    "SberID"
+   ],
+   "logo": "logos/sberbank_ru.png"
+  },
+  {
+   "bank": "Банк ВТБ",
+   "short": [
+    "1000"
+   ],
+   "phones": [
+    "88001002424",
+    "+74957855305"
+   ],
+   "callsFrom": [
+    "1000",
+    "+74957855305"
+   ],
+   "src": "vtb.ru: сотрудники звонят только с 1000 и 8 495 785-53-05",
+   "domains": [
+    "vtb.ru"
+   ],
+   "logo": "logos/vtb_ru.png"
+  },
+  {
+   "bank": "Т-Банк",
+   "short": [
+    "999"
+   ],
+   "phones": [
+    "88003333333"
+   ],
+   "callsFrom": [],
+   "src": "tbank.ru (блог): горячая линия 8 800 333-33-33, короткий 999",
+   "domains": [
+    "tbank.ru",
+    "tb.ru",
+    "tinkoff.ru"
+   ],
+   "logo": "logos/tbank_ru.png"
+  },
+  {
+   "bank": "Альфа-Банк",
+   "short": [],
+   "phones": [
+    "88002000000",
+    "+74957888878"
+   ],
+   "callsFrom": [],
+   "src": "alfabank.ru: звонят с разных номеров; SMS подписаны Alfa-Bank; есть услуга «Безопасный номер»",
+   "domains": [
+    "alfabank.ru",
+    "alfa.me"
+   ],
+   "logo": "logos/alfabank_ru.png"
+  },
+  {
+   "bank": "Газпромбанк",
+   "short": [
+    "400"
+   ],
+   "phones": [
+    "88001000701"
+   ],
+   "callsFrom": [
+    "400"
+   ],
+   "src": "gazprombank.ru: 8 800 100-07-01, короткий 400",
+   "domains": [
+    "gazprombank.ru",
+    "gpb.ru"
+   ],
+   "logo": "logos/gazprombank_ru.png"
+  },
+  {
+   "bank": "Совкомбанк",
+   "short": [
+    "700"
+   ],
+   "phones": [
+    "88001000006"
+   ],
+   "callsFrom": [],
+   "src": "sovcombank.ru: 8 800 100-00-06; 700 — по таблице ФПА",
+   "domains": [
+    "sovcombank.ru",
+    "halvacard.ru"
+   ],
+   "logo": "logos/sovcombank_ru.png"
+  },
+  {
+   "bank": "Россельхозбанк",
+   "short": [
+    "7787"
+   ],
+   "phones": [
+    "88001000100"
+   ],
+   "callsFrom": [],
+   "src": "rshb.ru: 8 800 100-0-100, короткий 7787",
+   "domains": [
+    "rshb.ru"
+   ],
+   "logo": "logos/rshb_ru.png"
+  },
+  {
+   "bank": "МТС Банк",
+   "short": [],
+   "phones": [
+    "88002500520"
+   ],
+   "callsFrom": [
+    "88002500520",
+    "88002506136",
+    "88002343580",
+    "88002500411",
+    "88002504290",
+    "88002502881"
+   ],
+   "src": "mtsbank.ru/контакты: номера исходящих звонков",
+   "domains": [
+    "mtsbank.ru",
+    "mts.ru"
+   ],
+   "logo": "logos/mtsbank_ru.png"
+  },
+  {
+   "bank": "Райффайзенбанк",
+   "short": [],
+   "phones": [],
+   "callsFrom": [],
+   "src": "raiffeisen.ru",
+   "domains": [
+    "raiffeisen.ru",
+    "rzb.ru"
+   ],
+   "logo": "logos/raiffeisen_ru.png"
+  },
+  {
+   "bank": "Ozon Банк",
+   "short": [],
+   "phones": [],
+   "callsFrom": [],
+   "src": "finance.ozon.ru",
+   "domains": [
+    "ozon.ru"
+   ],
+   "logo": "logos/ozon_ru.png"
+  },
+  {
+   "bank": "Яндекс Банк",
+   "short": [],
+   "phones": [],
+   "callsFrom": [],
+   "src": "bank.yandex.ru",
+   "domains": [
+    "yandex.ru",
+    "ya.ru"
+   ],
+   "logo": "logos/yandex_ru.png"
+  },
+  {
+   "bank": "Почта Банк",
+   "short": [],
+   "phones": [],
+   "callsFrom": [],
+   "src": "pochtabank.ru",
+   "domains": [
+    "pochtabank.ru"
+   ]
+  },
+  {
+   "bank": "ПСБ",
+   "short": [],
+   "phones": [],
+   "callsFrom": [],
+   "src": "psbank.ru",
+   "domains": [
+    "psbank.ru"
+   ],
+   "logo": "logos/psbank_ru.png"
+  },
+  {
+   "bank": "Банк Открытие",
+   "short": [],
+   "phones": [],
+   "callsFrom": [],
+   "src": "open.ru",
+   "domains": [
+    "open.ru"
+   ]
+  },
+  {
+   "bank": "РОСБАНК",
+   "short": [],
+   "phones": [],
+   "callsFrom": [],
+   "src": "rosbank.ru",
+   "domains": [
+    "rosbank.ru"
+   ]
+  },
+  {
+   "bank": "ОТП Банк",
+   "short": [],
+   "phones": [],
+   "callsFrom": [],
+   "src": "otpbank.ru",
+   "domains": [
+    "otpbank.ru"
+   ],
+   "logo": "logos/otpbank_ru.png"
+  },
+  {
+   "bank": "ХОУМ БАНК",
+   "short": [],
+   "phones": [],
+   "callsFrom": [],
+   "src": "homebank.ru",
+   "domains": [
+    "homebank.ru",
+    "homecredit.ru"
+   ]
+  },
+  {
+   "bank": "КБ Ренессанс Кредит",
+   "short": [],
+   "phones": [],
+   "callsFrom": [],
+   "src": "rencredit.ru",
+   "domains": [
+    "rencredit.ru"
+   ]
+  },
+  {
+   "bank": "УРАЛСИБ",
+   "short": [],
+   "phones": [],
+   "callsFrom": [],
+   "src": "uralsib.ru",
+   "domains": [
+    "uralsib.ru"
+   ],
+   "logo": "logos/uralsib_ru.png"
+  },
+  {
+   "bank": "Московский Кредитный Банк",
+   "short": [],
+   "phones": [],
+   "callsFrom": [],
+   "src": "mkb.ru",
+   "domains": [
+    "mkb.ru"
+   ],
+   "logo": "logos/mkb_ru.png"
+  },
+  {
+   "bank": "Банк Санкт-Петербург",
+   "short": [],
+   "phones": [],
+   "callsFrom": [],
+   "src": "bspb.ru",
+   "domains": [
+    "bspb.ru"
+   ],
+   "logo": "logos/bspb_ru.png"
+  },
+  {
+   "bank": "Ак Барс Банк",
+   "short": [],
+   "phones": [],
+   "callsFrom": [],
+   "src": "akbars.ru",
+   "domains": [
+    "akbars.ru"
+   ],
+   "logo": "logos/akbars_ru.png"
+  },
+  {
+   "bank": "Банк Русский Стандарт",
+   "short": [],
+   "phones": [],
+   "callsFrom": [],
+   "src": "rsb.ru",
+   "domains": [
+    "rsb.ru"
+   ],
+   "logo": "logos/rsb_ru.png"
+  },
+  {
+   "bank": "ЮMoney",
+   "short": [],
+   "phones": [],
+   "callsFrom": [],
+   "src": "yoomoney.ru",
+   "domains": [
+    "yoomoney.ru"
+   ],
+   "logo": "logos/yoomoney_ru.png"
+  },
+  {
+   "bank": "Банк ДОМ РФ",
+   "short": [],
+   "phones": [],
+   "callsFrom": [],
+   "src": "domrfbank.ru",
+   "domains": [
+    "domrfbank.ru"
+   ]
+  },
+  {
+   "bank": "Точка",
+   "short": [],
+   "phones": [],
+   "callsFrom": [],
+   "src": "tochka.com",
+   "domains": [
+    "tochka.com"
+   ],
+   "logo": "logos/tochka_com.png"
+  },
+  {
+   "bank": "Экспобанк",
+   "short": [],
+   "phones": [],
+   "callsFrom": [],
+   "src": "expobank.ru",
+   "domains": [
+    "expobank.ru"
+   ]
+  },
+  {
+   "bank": "Банк ЗЕНИТ",
+   "short": [],
+   "phones": [],
+   "callsFrom": [],
+   "src": "zenit.ru",
+   "domains": [
+    "zenit.ru"
+   ],
+   "logo": "logos/zenit_ru.png"
+  },
+  {
+   "bank": "РНКБ",
+   "short": [],
+   "phones": [],
+   "callsFrom": [],
+   "src": "rncb.ru",
+   "domains": [
+    "rncb.ru"
+   ]
+  },
+  {
+   "bank": "Модульбанк",
+   "short": [],
+   "phones": [],
+   "callsFrom": [],
+   "src": "modulbank.ru",
+   "domains": [
+    "modulbank.ru"
+   ]
+  },
+  {
+   "bank": "УБРиР",
+   "short": [],
+   "phones": [],
+   "callsFrom": [],
+   "src": "ubrr.ru",
+   "domains": [
+    "ubrr.ru"
+   ],
+   "logo": "logos/ubrr_ru.png"
+  },
+  {
+   "bank": "Ингосстрах Банк",
+   "short": [],
+   "phones": [],
+   "callsFrom": [],
+   "src": "ingobank.ru",
+   "domains": [
+    "ingobank.ru"
+   ],
+   "logo": "logos/ingobank_ru.png"
+  },
+  {
+   "bank": "Авангард",
+   "short": [],
+   "phones": [],
+   "callsFrom": [],
+   "src": "avangard.ru",
+   "domains": [
+    "avangard.ru"
+   ]
+  }
+ ]
+}

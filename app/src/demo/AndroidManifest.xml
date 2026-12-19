@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Только для демо-сборки (buildType demo): снимки экрана на вымышленных данных.
+  Убраны доступ к SMS и контактам, сеть, обновления, сведения от «Телефона», роль SMS-приложения по умолчанию и «Компьютер»,
+  так что настоящие данные телефона демо-сборке недоступны, даже если какой-то путь кода их попросит.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.READ_SMS" tools:node="remove" />
+    <uses-permission android:name="android.permission.SEND_SMS" tools:node="remove" />
+    <uses-permission android:name="android.permission.RECEIVE_SMS" tools:node="remove" />
+    <uses-permission android:name="android.permission.RECEIVE_MMS" tools:node="remove" />
+    <uses-permission android:name="android.permission.RECEIVE_WAP_PUSH" tools:node="remove" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" tools:node="remove" />
+    <uses-permission android:name="app.phoneapps.calls.permission.NUMBER_INFO" tools:node="remove" />
+    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" tools:node="remove" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" tools:node="remove" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" tools:node="remove" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" tools:node="remove" />
+    <permission android:name="app.phoneapps.calls.permission.NUMBER_INFO" tools:node="remove" />
+
+    <application
+        android:label="Сообщения · демо"
+        tools:replace="android:label">
+        <receiver android:name="app.phoneapps.sms.receive.SmsDeliverReceiver" tools:node="remove" />
+        <receiver android:name="app.phoneapps.sms.receive.MmsWapPushReceiver" tools:node="remove" />
+        <service android:name="app.phoneapps.sms.receive.HeadlessSmsSendService" tools:node="remove" />
+        <provider android:name="app.phoneapps.sms.pc.PcEventsProvider" tools:node="remove" />
+        <service android:name="app.phoneapps.sms.pc.PcRemoteService" tools:node="remove" />
+        <receiver android:name="app.phoneapps.sms.pc.PcBootReceiver" tools:node="remove" />
+    </application>
+</manifest>

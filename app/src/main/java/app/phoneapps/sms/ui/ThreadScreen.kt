@@ -1,0 +1,374 @@
+package app.phoneapps.sms.ui
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.net.Uri
+import android.os.PersistableBundle
+import android.widget.Toast
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.outlined.AccountBalance
+import androidx.compose.material.icons.outlined.Block
+import androidx.compose.material.icons.outlined.Call
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Password
+import androidx.compose.material.icons.outlined.Report
+import androidx.compose.material.icons.outlined.Restore
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import app.phoneapps.sms.Graph
+import app.phoneapps.sms.data.AppSettings
+import app.phoneapps.sms.data.BubbleStyle
+import app.phoneapps.sms.data.Item
+import app.phoneapps.sms.notify.Notifier
+import app.phoneapps.sms.smart.MsgClass
+import app.phoneapps.sms.smart.Senders
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private sealed interface ChatRow {
+    val key: String
+    data class Day(val label: String, override val key: String) : ChatRow
+    data class Msg(val item: Item) : ChatRow { override val key get() = "m" + item.msg.id }
+    data class Hidden(val item: Item) : ChatRow { override val key get() = "h" + item.msg.id }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ThreadScreen(threadId: Long, addressArg: String, initialText: String, onBack: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val vm: ThreadViewModel = viewModel(factory = ThreadViewModel.factory(threadId))
+    val items by vm.items.collectAsStateWithLifecycle()
+    val s by vm.settings.collectAsStateWithLifecycle()
+    val address = items.lastOrNull { it.msg.address.isNotBlank() }?.msg?.address ?: addressArg
+    val fallbackSender by produceState(initialValue = null as app.phoneapps.sms.smart.SenderInfo?, address) {
+        value = withContext(Dispatchers.IO) { Graph.repo.identify(address) }
+    }
+    val sender = items.lastOrNull()?.sender ?: fallbackSender
+    val unread = items.count { it.msg.incoming && !it.msg.read }
+    // Ответ — с той SIM, которой шла последняя переписка в любую сторону (сами написали с другой — с неё и отвечаем).
+    val subId = items.lastOrNull { it.msg.subId >= 0 }?.msg?.subId ?: -1
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { Graph.openThread = threadId }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { if (Graph.openThread == threadId) Graph.openThread = -1 }
+    DisposableEffect(threadId) { onDispose { if (Graph.openThread == threadId) Graph.openThread = -1 } }
+    LaunchedEffect(threadId, unread) {
+        if (unread > 0) vm.markRead()
+        Notifier.cancel(ctx, threadId)
+    }
+
+    var text by rememberSaveable { mutableStateOf(initialText) }
+    var menu by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    var soundDialog by remember { mutableStateOf(false) }
+    var lookEditor by remember { mutableStateOf(false) }
+    var revealed by remember { mutableStateOf(setOf<Long>()) }
+
+    val rows = remember(items, revealed) {
+        val out = ArrayList<ChatRow>()
+        var prev: Long? = null
+        for (it in items) {
+            if (prev == null || !Fmt.sameDay(prev, it.msg.date)) out += ChatRow.Day(Fmt.day(it.msg.date), "d" + it.msg.id)
+            prev = it.msg.date
+            out += if (it.verdict.hidden && it.msg.id !in revealed) ChatRow.Hidden(it) else ChatRow.Msg(it)
+        }
+        out.asReversed()
+    }
+
+    fun call(number: String) {
+        // Демо-сборка: настоящая звонилка не открывается (там были бы настоящие данные).
+        if (app.phoneapps.sms.BuildConfig.DEMO) app.phoneapps.sms.demo.Demo.toast(ctx)
+        else ctx.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + number)))
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } },
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        sender?.let { Avatar(it, 40.dp) }
+                        Spacer(Modifier.width(12.dp))
+                        Column {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(sender?.display ?: address, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                                sender?.let { if (s.bankBadges) SenderMark(it) }
+                            }
+                            // Всегда полный технический адрес: название и метка не заменяют номер.
+                            val sub = when {
+                                sender == null -> Senders.technical(address)
+                                sender.lookalikeOf != null -> "Возможная подделка · " + Senders.technical(address)
+                                sender.bank != null -> "Банк · " + Senders.technical(address)
+                                sender.userTrusted -> "Мой банк · " + Senders.technical(address)
+                                sender.number != null -> listOfNotNull(sender.number.nameSource?.let { "имя: $it" }, sender.number.note, Senders.technical(address)).joinToString(" · ")
+                                sender.display != Senders.technical(address) -> Senders.technical(address)
+                                else -> Senders.kindLabel(sender.kind)
+                            }
+                            if (sub != null) Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                        }
+                    }
+                },
+                actions = {
+                    if (sender?.canReply == true) IconButton(onClick = { call(address) }) { Icon(Icons.Outlined.Call, "Позвонить") }
+                    IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "Меню") }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        val trusted = sender?.userTrusted == true
+                        val allSpam = sender?.allSpam == true
+                        DropdownMenuItem(
+                            text = { Text(if (trusted) "Снять метку «мой банк»" else "Это мой банк") },
+                            leadingIcon = { Icon(Icons.Outlined.AccountBalance, null) },
+                            onClick = { menu = false; Graph.scope.launch { Graph.repo.setSender(address, !trusted, false) } },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (allSpam) "Не считать отправителя спамом" else "Всё от отправителя — в спам") },
+                            leadingIcon = { Icon(Icons.Outlined.Block, null) },
+                            onClick = { menu = false; Graph.scope.launch { Graph.repo.setSender(address, false, !allSpam) } },
+                        )
+                        if (sender?.canReply == true || sender?.isBank == true || sender?.kind == Senders.Kind.ALPHA) DropdownMenuItem(
+                            text = { Text("Звук уведомлений") },
+                            leadingIcon = { Icon(Icons.Outlined.MusicNote, null) },
+                            onClick = { menu = false; soundDialog = true },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Иконка и цвет") },
+                            leadingIcon = { Icon(Icons.Outlined.Palette, null) },
+                            onClick = { menu = false; lookEditor = true },
+                        )
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text("Удалить чат") }, leadingIcon = { Icon(Icons.Outlined.Delete, null) },
+                            onClick = { menu = false; confirmDelete = true },
+                        )
+                    }
+                },
+            )
+        },
+        bottomBar = {
+            Composer(
+                text = text, onText = { text = it }, enabled = sender?.canReply != false,
+                onSend = {
+                    val t = text.trim()
+                    if (t.isNotEmpty()) {
+                        text = ""
+                        // Отправка живёт в области приложения: уход с экрана её не прервёт.
+                        val app = ctx.applicationContext
+                        Graph.scope.launch {
+                            runCatching { Graph.repo.send(address, t, subId) }
+                                .onFailure { e -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { Toast.makeText(app, "Не отправлено: " + (e.message ?: "ошибка"), Toast.LENGTH_LONG).show() } }
+                        }
+                    }
+                },
+            )
+        },
+    ) { pad ->
+        LazyColumn(Modifier.fillMaxSize(), reverseLayout = true, contentPadding = pad) {
+            items(rows, key = { it.key }) { r ->
+                when (r) {
+                    is ChatRow.Day -> Text(
+                        r.label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                    )
+                    is ChatRow.Hidden -> HiddenRow(r.item, onShow = { revealed = revealed + r.item.msg.id })
+                    is ChatRow.Msg -> Bubble(r.item, s, onCall = ::call)
+                }
+            }
+            item(key = "sender") { sender?.let { SenderCard(it, s.bankBadges) } }
+        }
+    }
+
+    if (lookEditor) LookEditor(Senders.prefKey(address), sender?.display ?: address,
+        (sender?.contactName ?: sender?.display ?: address).firstOrNull { it.isLetter() }, onDismiss = { lookEditor = false })
+
+    if (soundDialog) SoundDialog(address, sender?.display ?: address, onDismiss = { soundDialog = false })
+
+    if (confirmDelete) AlertDialog(
+        onDismissRequest = { confirmDelete = false },
+        title = { Text("Удалить чат?") },
+        text = { Text("Все сообщения этого чата будут удалены с телефона.") },
+        confirmButton = { TextButton(onClick = { confirmDelete = false; Graph.scope.launch { Graph.repo.deleteThread(threadId) }; onBack() }) { Text("Удалить") } },
+        dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Отмена") } },
+    )
+}
+
+@Composable
+private fun HiddenRow(item: Item, onShow: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Outlined.Report, null, tint = MaterialTheme.colorScheme.outline, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text("Реклама скрыта · " + Fmt.time(item.msg.date), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
+        TextButton(onClick = onShow) { Text("Показать") }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun Bubble(item: Item, s: AppSettings, onCall: (String) -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val cs = MaterialTheme.colorScheme
+    val m = item.msg
+    val out = !m.incoming
+    val r = s.bubbleRadius.dp
+    val shape = if (out) RoundedCornerShape(r, r, 4.dp, r) else RoundedCornerShape(r, r, r, 4.dp)
+    val (bg, fg) = when {
+        out && s.bubbleStyle == BubbleStyle.FILLED -> cs.primary to cs.onPrimary
+        out -> cs.primaryContainer to cs.onPrimaryContainer
+        item.verdict.danger && s.riskWarnings -> cs.errorContainer to cs.onErrorContainer
+        else -> cs.surfaceContainerHigh to cs.onSurface
+    }
+    var menu by remember { mutableStateOf(false) }
+
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp),
+        horizontalAlignment = if (out) Alignment.End else Alignment.Start,
+    ) {
+        if (!out && s.riskWarnings && item.verdict.risks.isNotEmpty()) {
+            RiskCard(item.verdict.risks, Modifier.widthIn(max = 340.dp).padding(bottom = 6.dp))
+        }
+        Box {
+            Surface(
+                color = bg, contentColor = fg, shape = shape,
+                modifier = Modifier.widthIn(max = 320.dp).combinedClickable(onClick = {}, onLongClick = { menu = true }),
+            ) {
+                Text(m.body, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
+            }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(text = { Text("Копировать текст") }, leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) }, onClick = {
+                    menu = false; copy(ctx, m.body, sensitive = item.verdict.code != null)
+                })
+                if (m.incoming) {
+                    if (item.verdict.hidden) DropdownMenuItem(text = { Text("Не спам") }, leadingIcon = { Icon(Icons.Outlined.Restore, null) }, onClick = {
+                        menu = false; Graph.scope.launch { Graph.repo.setHidden(m.id, false) }
+                    }) else DropdownMenuItem(text = { Text("Это спам") }, leadingIcon = { Icon(Icons.Outlined.Report, null) }, onClick = {
+                        menu = false; Graph.scope.launch { Graph.repo.setHidden(m.id, true) }
+                    })
+                }
+                DropdownMenuItem(text = { Text("Удалить") }, leadingIcon = { Icon(Icons.Outlined.Delete, null) }, onClick = {
+                    menu = false; Graph.scope.launch { Graph.repo.deleteMessage(m.id) }
+                })
+            }
+        }
+        Row(Modifier.padding(top = 2.dp, start = 6.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            val status = when {
+                m.failed -> "Не отправлено"
+                m.pending -> "Отправка…"
+                else -> Fmt.time(m.date)
+            }
+            if (!out && item.verdict.cls != MsgClass.NONE && item.verdict.cls != MsgClass.PERSONAL) {
+                Text(item.verdict.cls.label, style = MaterialTheme.typography.labelSmall, color = cs.primary)
+            }
+            Text(status, style = MaterialTheme.typography.labelSmall, color = if (m.failed) cs.error else cs.onSurfaceVariant)
+        }
+        val code = item.verdict.code
+        if (code != null && !item.verdict.danger) {
+            AssistChip(
+                onClick = { copy(ctx, code, sensitive = true) },
+                label = { Text("Копировать код $code") },
+                leadingIcon = { Icon(Icons.Outlined.Password, null, modifier = Modifier.size(18.dp)) },
+            )
+        }
+    }
+}
+
+private fun copy(ctx: android.content.Context, text: String, sensitive: Boolean) {
+    val clip = ClipData.newPlainText("SMS", text)
+    if (sensitive) clip.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+    ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+    if (android.os.Build.VERSION.SDK_INT < 33) Toast.makeText(ctx, "Скопировано", Toast.LENGTH_SHORT).show()
+}
+
+@Composable
+private fun Composer(text: String, onText: (String) -> Unit, enabled: Boolean, onSend: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Surface(color = cs.surface, modifier = Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.navigationBarsPadding().imePadding().padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (!enabled) {
+                Text(
+                    "На буквенное имя отправителя ответить нельзя",
+                    style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                )
+                return@Row
+            }
+            TextField(
+                value = text, onValueChange = onText,
+                placeholder = { Text("SMS") },
+                shape = RoundedCornerShape(28.dp), maxLines = 6,
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = cs.surfaceContainerHigh, unfocusedContainerColor = cs.surfaceContainerHigh,
+                    focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+                ),
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(8.dp))
+            FilledIconButton(onClick = onSend, enabled = text.isNotBlank(), modifier = Modifier.size(52.dp)) {
+                Icon(Icons.AutoMirrored.Filled.Send, "Отправить")
+            }
+        }
+    }
+}

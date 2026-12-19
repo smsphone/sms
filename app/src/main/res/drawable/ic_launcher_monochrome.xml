@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Themed icon (Android 13+): same glyph as the foreground, single colour. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group android:name="bubble">
+        <!-- Leaves a thin gap around the shield. -->
+        <clip-path android:pathData="M0,0H108V108H0ZM77.58,29.5L60.42,29.5Q58,29.5 58,31.92L58,39.18C58,46.22 62.18,50.95 67.46,53.7Q69,54.47 70.54,53.7C75.82,50.95 80,46.22 80,39.18L80,31.92Q80,29.5 77.58,29.5Z"/>
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M40,37.5H62A11,11 0,0 1,73,48.5V55.5A11,11 0,0 1,62,66.5H50C47,71 41,74.5 34.5,76C37,73 38.5,69.5 38.5,66.5H40A11,11 0,0 1,29,55.5V48.5A11,11 0,0 1,40,37.5Z"/>
+    </group>
+    <!-- Shield with a check cut out, overlapping the bubble's corner. -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M62.6,32.3L75.4,32.3Q77.2,32.3 77.2,34.1L77.2,39.52C77.2,44.76 74.08,48.29 70.15,50.34Q69,50.91 67.85,50.34C63.92,48.29 60.8,44.76 60.8,39.52L60.8,34.1Q60.8,32.3 62.6,32.3ZM64.36,41.86L67.15,44.65L67.3,44.78L67.46,44.88L67.64,44.95L67.84,45L68.03,45.01L68.23,44.99L68.42,44.94L68.6,44.86L68.76,44.76L68.91,44.63L73.75,39.54L73.96,39.23L74.07,38.86L74.06,38.47L73.94,38.11L73.7,37.8L73.39,37.59L73.02,37.48L72.63,37.49L72.27,37.61L71.96,37.85L67.99,42.02L66.1,40.12L65.79,39.9L65.42,39.78L65.04,39.78L64.67,39.9L64.36,40.12L64.13,40.43L64.01,40.8L64.01,41.18L64.13,41.55Z"/>
+</vector>

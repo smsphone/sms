@@ -1,0 +1,65 @@
+package app.phoneapps.sms.pc
+
+import android.content.Context
+import android.provider.Telephony.Sms
+import app.phoneapps.sms.Graph
+import app.phoneapps.sms.data.Msg
+import app.phoneapps.sms.smart.SenderInfo
+import app.phoneapps.sms.smart.Verdict
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Переписка для зеркала на сервере (формат Msg в pc-bridge/PROTOCOL.md): SMS читаются из системы напрямую
+ * и размечаются тем же разбором, что и экраны приложения (отправитель, банк, код, спам).
+ */
+internal object PcMirror {
+    private const val NOT_DRAFT = "${Sms.TYPE} != ${Sms.MESSAGE_TYPE_DRAFT}"
+
+    fun typeName(t: Int) = when (t) {
+        Sms.MESSAGE_TYPE_INBOX -> "in"; Sms.MESSAGE_TYPE_SENT -> "out"; Sms.MESSAGE_TYPE_OUTBOX -> "outbox"
+        Sms.MESSAGE_TYPE_FAILED -> "failed"; Sms.MESSAGE_TYPE_QUEUED -> "queued"; else -> "out"
+    }
+
+    /** Краткий индекс для поиска изменений: mid → «прочитано|тип». */
+    fun brief(ctx: Context): Map<String, String> {
+        val out = HashMap<String, String>()
+        ctx.contentResolver.query(Sms.CONTENT_URI, arrayOf(Sms._ID, Sms.READ, Sms.TYPE), NOT_DRAFT, null, null)?.use { r ->
+            while (r.moveToNext()) out[r.getLong(0).toString()] = r.getInt(1).toString() + "|" + typeName(r.getInt(2))
+        }
+        return out
+    }
+
+    /** Выбранные сообщения целиком. */
+    suspend fun messages(ctx: Context, mids: List<String>): JSONArray {
+        val out = JSONArray()
+        val ids = mids.mapNotNull { it.toLongOrNull() }
+        if (ids.isEmpty()) return out
+        val repo = Graph.repo
+        val s = Graph.settings.current()
+        val overrides = Graph.store.overrides()
+        val prefs = Graph.store.senderPrefs()
+        val senders = HashMap<String, SenderInfo>()
+        ctx.contentResolver.query(Sms.CONTENT_URI,
+            arrayOf(Sms._ID, Sms.THREAD_ID, Sms.ADDRESS, Sms.BODY, Sms.DATE, Sms.TYPE, Sms.READ, Sms.SUBSCRIPTION_ID),
+            "$NOT_DRAFT AND ${Sms._ID} IN (${ids.joinToString(",")})", null, "${Sms.DATE} DESC")?.use { c ->
+            while (c.moveToNext()) {
+                val m = Msg(c.getLong(0), c.getLong(1), c.getString(2) ?: "", c.getString(3) ?: "", c.getLong(4), c.getInt(5), c.getInt(6) != 0,
+                    if (c.isNull(7)) -1 else c.getInt(7))
+                val info = senders.getOrPut(m.address) { repo.identify(m.address, prefs) }
+                val v = if (m.incoming) repo.verdict(m.id, m.body, info, s, overrides) else Verdict.NONE
+                val bank = info.official?.bank ?: info.bank?.title
+                out.put(JSONObject().apply {
+                    put("mid", m.id.toString()); put("thread", m.threadId); put("address", m.address)
+                    put("name", PcEvents.name(info) ?: JSONObject.NULL); put("body", m.body); put("at", m.date)
+                    put("type", typeName(m.type)); put("read", m.read); put("sim", if (m.subId >= 0) m.subId else JSONObject.NULL)
+                    put("tag", (if (m.incoming) PcEvents.tag(v, info) else null) ?: JSONObject.NULL)
+                    put("code", v.code ?: JSONObject.NULL)
+                    put("note", (if (m.incoming && bank != null) "известный отправитель: $bank" else null) ?: JSONObject.NULL)
+                    put("logo", PcEvents.logo(info) ?: JSONObject.NULL)
+                })
+            }
+        }
+        return out
+    }
+}

@@ -1,0 +1,1160 @@
+{
+ "note": "Generic directory of well-known Russian organizations that send SMS (government, operators, retail, delivery, transport, tech, media, services, health). Banks excluded (separate list). Built from public sources only, not from any personal data. Sender IDs are best-effort alpha names; match case-insensitively. Logos: 192x192 PNG of each brand's own site icon (official site icon/manifest, else Google favicon service), padded for circular display; logo null when no reliable image was found.",
+ "orgs": [
+  {
+   "name": "Госуслуги",
+   "domain": "gosuslugi.ru",
+   "category": "gov",
+   "senders": [
+    "gosuslugi"
+   ],
+   "logo": "orglogos/gosuslugi_ru.png"
+  },
+  {
+   "name": "mos.ru (ДИТ Москвы)",
+   "domain": "mos.ru",
+   "category": "gov",
+   "senders": [
+    "mos.ru",
+    "DIT_MOS",
+    "DIT MOS"
+   ],
+   "logo": "orglogos/mos_ru.png"
+  },
+  {
+   "name": "ЕМИАС",
+   "domain": "emias.info",
+   "category": "gov",
+   "senders": [
+    "EMIAS",
+    "EMIAS.INFO",
+    "DIT_EMIAS"
+   ],
+   "logo": "orglogos/emias_info.png"
+  },
+  {
+   "name": "ФНС России",
+   "domain": "nalog.gov.ru",
+   "category": "gov",
+   "senders": [
+    "FNS",
+    "NALOG",
+    "nalog.ru"
+   ],
+   "logo": "orglogos/nalog_gov_ru.png"
+  },
+  {
+   "name": "Социальный фонд России",
+   "domain": "sfr.gov.ru",
+   "category": "gov",
+   "senders": [
+    "SFR",
+    "PFR"
+   ],
+   "logo": "orglogos/sfr_gov_ru.png"
+  },
+  {
+   "name": "Госавтоинспекция (ГИБДД)",
+   "domain": "xn--90adear.xn--p1ai",
+   "category": "gov",
+   "senders": [
+    "GIBDD"
+   ],
+   "logo": "orglogos/xn_90adear_xn_p1ai.png"
+  },
+  {
+   "name": "МФЦ «Мои документы»",
+   "domain": "xn--d1achjhdicc8bh4h.xn--p1ai",
+   "category": "gov",
+   "senders": [
+    "MFC",
+    "MoiDokumenty",
+    "Moi Dokumenty"
+   ],
+   "logo": null
+  },
+  {
+   "name": "Почта России",
+   "domain": "pochta.ru",
+   "category": "delivery",
+   "senders": [
+    "Pochta",
+    "PochtaRossii",
+    "Pochta Rossii",
+    "Pochta_Rossii"
+   ],
+   "logo": "orglogos/pochta_ru.png"
+  },
+  {
+   "name": "Госключ",
+   "domain": "goskey.ru",
+   "category": "gov",
+   "senders": [
+    "Goskey"
+   ],
+   "logo": "orglogos/goskey_ru.png"
+  },
+  {
+   "name": "Росреестр",
+   "domain": "rosreestr.gov.ru",
+   "category": "gov",
+   "senders": [
+    "ROSREESTR"
+   ],
+   "logo": null
+  },
+  {
+   "name": "ФССП России",
+   "domain": "fssp.gov.ru",
+   "category": "gov",
+   "senders": [
+    "FSSP"
+   ],
+   "logo": "orglogos/fssp_gov_ru.png"
+  },
+  {
+   "name": "Московский транспорт (Тройка)",
+   "domain": "transport.mos.ru",
+   "category": "transport",
+   "senders": [
+    "Mostransport",
+    "Moscow Transport",
+    "Troika"
+   ],
+   "logo": "orglogos/transport_mos_ru.png"
+  },
+  {
+   "name": "МТС",
+   "domain": "mts.ru",
+   "category": "operator",
+   "senders": [
+    "MTS",
+    "MTS.ru",
+    "MTC"
+   ],
+   "logo": "orglogos/mts_ru.png"
+  },
+  {
+   "name": "Билайн",
+   "domain": "beeline.ru",
+   "category": "operator",
+   "senders": [
+    "Beeline",
+    "beeline.ru"
+   ],
+   "logo": "orglogos/beeline_ru.png"
+  },
+  {
+   "name": "МегаФон",
+   "domain": "megafon.ru",
+   "category": "operator",
+   "senders": [
+    "MegaFon"
+   ],
+   "logo": "orglogos/megafon_ru.png"
+  },
+  {
+   "name": "T2 (Tele2)",
+   "domain": "t2.ru",
+   "category": "operator",
+   "senders": [
+    "T2",
+    "Tele2"
+   ],
+   "logo": "orglogos/t2_ru.png"
+  },
+  {
+   "name": "Yota",
+   "domain": "yota.ru",
+   "category": "operator",
+   "senders": [
+    "Yota"
+   ],
+   "logo": "orglogos/yota_ru.png"
+  },
+  {
+   "name": "Ростелеком",
+   "domain": "rt.ru",
+   "category": "operator",
+   "senders": [
+    "Rostelecom"
+   ],
+   "logo": "orglogos/rt_ru.png"
+  },
+  {
+   "name": "СберМобайл",
+   "domain": "sbermobile.ru",
+   "category": "operator",
+   "senders": [
+    "SberMobile"
+   ],
+   "logo": "orglogos/sbermobile_ru.png"
+  },
+  {
+   "name": "МГТС",
+   "domain": "mgts.ru",
+   "category": "operator",
+   "senders": [
+    "MGTS"
+   ],
+   "logo": null
+  },
+  {
+   "name": "Дом.ру",
+   "domain": "dom.ru",
+   "category": "operator",
+   "senders": [
+    "Dom.ru",
+    "Domru"
+   ],
+   "logo": "orglogos/dom_ru.png"
+  },
+  {
+   "name": "Ozon",
+   "domain": "ozon.ru",
+   "category": "shop",
+   "senders": [
+    "OZON",
+    "OZON.ru"
+   ],
+   "logo": "orglogos/ozon_ru.png"
+  },
+  {
+   "name": "Wildberries",
+   "domain": "wildberries.ru",
+   "category": "shop",
+   "senders": [
+    "Wildberries"
+   ],
+   "logo": "orglogos/wildberries_ru.png"
+  },
+  {
+   "name": "Яндекс Маркет",
+   "domain": "market.yandex.ru",
+   "category": "shop",
+   "senders": [
+    "YandexMarket",
+    "Yandex.Market",
+    "Ya.Market"
+   ],
+   "logo": "orglogos/market_yandex_ru.png"
+  },
+  {
+   "name": "Авито",
+   "domain": "avito.ru",
+   "category": "shop",
+   "senders": [
+    "Avito"
+   ],
+   "logo": "orglogos/avito_ru.png"
+  },
+  {
+   "name": "AliExpress",
+   "domain": "aliexpress.ru",
+   "category": "shop",
+   "senders": [
+    "AliExpress"
+   ],
+   "logo": "orglogos/aliexpress_ru.png"
+  },
+  {
+   "name": "Lamoda",
+   "domain": "lamoda.ru",
+   "category": "shop",
+   "senders": [
+    "Lamoda"
+   ],
+   "logo": "orglogos/lamoda_ru.png"
+  },
+  {
+   "name": "Мегамаркет",
+   "domain": "megamarket.ru",
+   "category": "shop",
+   "senders": [
+    "Megamarket",
+    "SberMegaMarket"
+   ],
+   "logo": "orglogos/megamarket_ru.png"
+  },
+  {
+   "name": "Магнит Маркет",
+   "domain": "mm.ru",
+   "category": "shop",
+   "senders": [
+    "MagnitMarket",
+    "Magnit Market",
+    "KazanExpress"
+   ],
+   "logo": "orglogos/mm_ru.png"
+  },
+  {
+   "name": "DNS",
+   "domain": "dns-shop.ru",
+   "category": "shop",
+   "senders": [
+    "DNS",
+    "DNS-SHOP",
+    "DNS_Shop"
+   ],
+   "logo": "orglogos/dns_shop_ru.png"
+  },
+  {
+   "name": "М.Видео",
+   "domain": "mvideo.ru",
+   "category": "shop",
+   "senders": [
+    "MVideo",
+    "M.Video"
+   ],
+   "logo": "orglogos/mvideo_ru.png"
+  },
+  {
+   "name": "Эльдорадо",
+   "domain": "eldorado.ru",
+   "category": "shop",
+   "senders": [
+    "Eldorado"
+   ],
+   "logo": "orglogos/eldorado_ru.png"
+  },
+  {
+   "name": "Ситилинк",
+   "domain": "citilink.ru",
+   "category": "shop",
+   "senders": [
+    "Citilink"
+   ],
+   "logo": "orglogos/citilink_ru.png"
+  },
+  {
+   "name": "Лемана ПРО (Леруа Мерлен)",
+   "domain": "lemanapro.ru",
+   "category": "shop",
+   "senders": [
+    "LemanaPRO",
+    "Lemana PRO",
+    "LeroyMerlin",
+    "Leroy Merlin"
+   ],
+   "logo": "orglogos/lemanapro_ru.png"
+  },
+  {
+   "name": "SPAR",
+   "domain": "spar.ru",
+   "category": "shop",
+   "senders": [
+    "SPAR"
+   ],
+   "logo": "orglogos/spar_ru.png"
+  },
+  {
+   "name": "Пятёрочка",
+   "domain": "5ka.ru",
+   "category": "shop",
+   "senders": [
+    "Pyaterochka",
+    "5ka",
+    "5ka.ru"
+   ],
+   "logo": "orglogos/5ka_ru.png"
+  },
+  {
+   "name": "Перекрёсток",
+   "domain": "perekrestok.ru",
+   "category": "shop",
+   "senders": [
+    "Perekrestok"
+   ],
+   "logo": "orglogos/perekrestok_ru.png"
+  },
+  {
+   "name": "Магнит",
+   "domain": "magnit.ru",
+   "category": "shop",
+   "senders": [
+    "Magnit"
+   ],
+   "logo": "orglogos/magnit_ru.png"
+  },
+  {
+   "name": "ВкусВилл",
+   "domain": "vkusvill.ru",
+   "category": "shop",
+   "senders": [
+    "VkusVill"
+   ],
+   "logo": "orglogos/vkusvill_ru.png"
+  },
+  {
+   "name": "Лента",
+   "domain": "lenta.com",
+   "category": "shop",
+   "senders": [
+    "Lenta"
+   ],
+   "logo": "orglogos/lenta_com.png"
+  },
+  {
+   "name": "Ашан",
+   "domain": "auchan.ru",
+   "category": "shop",
+   "senders": [
+    "Auchan"
+   ],
+   "logo": "orglogos/auchan_ru.png"
+  },
+  {
+   "name": "METRO",
+   "domain": "metro-cc.ru",
+   "category": "shop",
+   "senders": [
+    "METRO"
+   ],
+   "logo": "orglogos/metro_cc_ru.png"
+  },
+  {
+   "name": "О'КЕЙ",
+   "domain": "okmarket.ru",
+   "category": "shop",
+   "senders": [
+    "OKEY",
+    "O'KEY"
+   ],
+   "logo": "orglogos/okmarket_ru.png"
+  },
+  {
+   "name": "Fix Price",
+   "domain": "fix-price.com",
+   "category": "shop",
+   "senders": [
+    "FixPrice",
+    "Fix Price"
+   ],
+   "logo": "orglogos/fix_price_com.png"
+  },
+  {
+   "name": "Золотое Яблоко",
+   "domain": "goldapple.ru",
+   "category": "shop",
+   "senders": [
+    "GoldApple",
+    "Golden Apple"
+   ],
+   "logo": "orglogos/goldapple_ru.png"
+  },
+  {
+   "name": "Л'Этуаль",
+   "domain": "letu.ru",
+   "category": "shop",
+   "senders": [
+    "LETU",
+    "Letu.ru",
+    "Letoile",
+    "L'Etoile"
+   ],
+   "logo": "orglogos/letu_ru.png"
+  },
+  {
+   "name": "Улыбка радуги",
+   "domain": "r-ulybka.ru",
+   "category": "shop",
+   "senders": [
+    "Ulybka",
+    "Ulybka Radugi",
+    "r-ulybka"
+   ],
+   "logo": "orglogos/r_ulybka_ru.png"
+  },
+  {
+   "name": "Gloria Jeans",
+   "domain": "gloria-jeans.ru",
+   "category": "shop",
+   "senders": [
+    "GloriaJeans",
+    "Gloria Jeans"
+   ],
+   "logo": "orglogos/gloria_jeans_ru.png"
+  },
+  {
+   "name": "Спортмастер",
+   "domain": "sportmaster.ru",
+   "category": "shop",
+   "senders": [
+    "Sportmaster"
+   ],
+   "logo": "orglogos/sportmaster_ru.png"
+  },
+  {
+   "name": "kari",
+   "domain": "kari.com",
+   "category": "shop",
+   "senders": [
+    "kari"
+   ],
+   "logo": "orglogos/kari_com.png"
+  },
+  {
+   "name": "Детский мир",
+   "domain": "detmir.ru",
+   "category": "shop",
+   "senders": [
+    "Detmir",
+    "Detskiy mir",
+    "DetskiyMir"
+   ],
+   "logo": "orglogos/detmir_ru.png"
+  },
+  {
+   "name": "Читай-город",
+   "domain": "chitai-gorod.ru",
+   "category": "shop",
+   "senders": [
+    "Chitai-gorod",
+    "ChitaiGorod"
+   ],
+   "logo": "orglogos/chitai_gorod_ru.png"
+  },
+  {
+   "name": "Аптека.ру",
+   "domain": "apteka.ru",
+   "category": "health",
+   "senders": [
+    "Apteka.ru"
+   ],
+   "logo": "orglogos/apteka_ru.png"
+  },
+  {
+   "name": "Аптека Апрель",
+   "domain": "apteka-april.ru",
+   "category": "health",
+   "senders": [
+    "Apteka April",
+    "AptekaApril"
+   ],
+   "logo": "orglogos/apteka_april_ru.png"
+  },
+  {
+   "name": "ЕАПТЕКА",
+   "domain": "eapteka.ru",
+   "category": "health",
+   "senders": [
+    "Eapteka"
+   ],
+   "logo": "orglogos/eapteka_ru.png"
+  },
+  {
+   "name": "Ригла",
+   "domain": "rigla.ru",
+   "category": "health",
+   "senders": [
+    "Rigla"
+   ],
+   "logo": "orglogos/rigla_ru.png"
+  },
+  {
+   "name": "СДЭК",
+   "domain": "cdek.ru",
+   "category": "delivery",
+   "senders": [
+    "CDEK",
+    "SDEK"
+   ],
+   "logo": "orglogos/cdek_ru.png"
+  },
+  {
+   "name": "Boxberry",
+   "domain": "boxberry.ru",
+   "category": "delivery",
+   "senders": [
+    "Boxberry"
+   ],
+   "logo": null
+  },
+  {
+   "name": "5Post",
+   "domain": "fivepost.ru",
+   "category": "delivery",
+   "senders": [
+    "5Post"
+   ],
+   "logo": "orglogos/fivepost_ru.png"
+  },
+  {
+   "name": "DPD",
+   "domain": "dpd.ru",
+   "category": "delivery",
+   "senders": [
+    "DPD",
+    "DPD Russia"
+   ],
+   "logo": "orglogos/dpd_ru.png"
+  },
+  {
+   "name": "Деловые Линии",
+   "domain": "dellin.ru",
+   "category": "delivery",
+   "senders": [
+    "Dellin",
+    "Delovye Linii"
+   ],
+   "logo": "orglogos/dellin_ru.png"
+  },
+  {
+   "name": "Яндекс Доставка",
+   "domain": "dostavka.yandex.ru",
+   "category": "delivery",
+   "senders": [
+    "Yandex.Dostavka",
+    "YandexDostavka",
+    "Yandex.Delivery"
+   ],
+   "logo": "orglogos/dostavka_yandex_ru.png"
+  },
+  {
+   "name": "Самокат",
+   "domain": "samokat.ru",
+   "category": "delivery",
+   "senders": [
+    "Samokat"
+   ],
+   "logo": "orglogos/samokat_ru.png"
+  },
+  {
+   "name": "Купер",
+   "domain": "kuper.ru",
+   "category": "delivery",
+   "senders": [
+    "Kuper",
+    "SberMarket"
+   ],
+   "logo": "orglogos/kuper_ru.png"
+  },
+  {
+   "name": "Яндекс Еда",
+   "domain": "eda.yandex.ru",
+   "category": "delivery",
+   "senders": [
+    "YandexEda",
+    "Yandex.Eda",
+    "Yandex Eda"
+   ],
+   "logo": "orglogos/eda_yandex_ru.png"
+  },
+  {
+   "name": "Яндекс Go",
+   "domain": "go.yandex",
+   "category": "transport",
+   "senders": [
+    "YandexGo",
+    "Yandex.Go",
+    "Yandex Go",
+    "Yandex.Taxi",
+    "YandexTaxi"
+   ],
+   "logo": "orglogos/go_yandex.png"
+  },
+  {
+   "name": "РЖД",
+   "domain": "rzd.ru",
+   "category": "transport",
+   "senders": [
+    "RZD",
+    "RZD.RU",
+    "RZD-Bonus"
+   ],
+   "logo": "orglogos/rzd_ru.png"
+  },
+  {
+   "name": "Аэрофлот",
+   "domain": "aeroflot.ru",
+   "category": "transport",
+   "senders": [
+    "Aeroflot"
+   ],
+   "logo": "orglogos/aeroflot_ru.png"
+  },
+  {
+   "name": "S7 Airlines",
+   "domain": "s7.ru",
+   "category": "transport",
+   "senders": [
+    "S7",
+    "S7 Airlines",
+    "S7Airlines"
+   ],
+   "logo": "orglogos/s7_ru.png"
+  },
+  {
+   "name": "Победа",
+   "domain": "pobeda.aero",
+   "category": "transport",
+   "senders": [
+    "Pobeda"
+   ],
+   "logo": "orglogos/pobeda_aero.png"
+  },
+  {
+   "name": "Уральские авиалинии",
+   "domain": "uralairlines.ru",
+   "category": "transport",
+   "senders": [
+    "UralAirlines",
+    "Ural Airlines"
+   ],
+   "logo": "orglogos/uralairlines_ru.png"
+  },
+  {
+   "name": "Ютэйр",
+   "domain": "utair.ru",
+   "category": "transport",
+   "senders": [
+    "Utair"
+   ],
+   "logo": "orglogos/utair_ru.png"
+  },
+  {
+   "name": "Туту",
+   "domain": "tutu.ru",
+   "category": "transport",
+   "senders": [
+    "Tutu.ru",
+    "Tutu"
+   ],
+   "logo": "orglogos/tutu_ru.png"
+  },
+  {
+   "name": "Аэроэкспресс",
+   "domain": "aeroexpress.ru",
+   "category": "transport",
+   "senders": [
+    "Aeroexpress"
+   ],
+   "logo": "orglogos/aeroexpress_ru.png"
+  },
+  {
+   "name": "Aviasales",
+   "domain": "aviasales.ru",
+   "category": "transport",
+   "senders": [
+    "Aviasales"
+   ],
+   "logo": "orglogos/aviasales_ru.png"
+  },
+  {
+   "name": "Островок",
+   "domain": "ostrovok.ru",
+   "category": "transport",
+   "senders": [
+    "Ostrovok"
+   ],
+   "logo": "orglogos/ostrovok_ru.png"
+  },
+  {
+   "name": "Делимобиль",
+   "domain": "delimobil.ru",
+   "category": "transport",
+   "senders": [
+    "Delimobil"
+   ],
+   "logo": "orglogos/delimobil_ru.png"
+  },
+  {
+   "name": "Whoosh",
+   "domain": "whoosh-bike.ru",
+   "category": "transport",
+   "senders": [
+    "Whoosh"
+   ],
+   "logo": "orglogos/whoosh_bike_ru.png"
+  },
+  {
+   "name": "MAX",
+   "domain": "max.ru",
+   "category": "tech",
+   "senders": [
+    "MAX"
+   ],
+   "logo": "orglogos/max_ru.png"
+  },
+  {
+   "name": "ВКонтакте (VK ID)",
+   "domain": "vk.com",
+   "category": "tech",
+   "senders": [
+    "VK",
+    "VKontakte",
+    "VK.com",
+    "VK ID",
+    "VKID"
+   ],
+   "logo": "orglogos/vk_com.png"
+  },
+  {
+   "name": "Одноклассники",
+   "domain": "ok.ru",
+   "category": "tech",
+   "senders": [
+    "OK.RU",
+    "Odnoklassniki"
+   ],
+   "logo": "orglogos/ok_ru.png"
+  },
+  {
+   "name": "Mail.ru",
+   "domain": "mail.ru",
+   "category": "tech",
+   "senders": [
+    "Mail.ru",
+    "Mailru"
+   ],
+   "logo": "orglogos/mail_ru.png"
+  },
+  {
+   "name": "Telegram",
+   "domain": "telegram.org",
+   "category": "tech",
+   "senders": [
+    "Telegram"
+   ],
+   "logo": "orglogos/telegram_org.png"
+  },
+  {
+   "name": "WhatsApp",
+   "domain": "whatsapp.com",
+   "category": "tech",
+   "senders": [
+    "WhatsApp"
+   ],
+   "logo": "orglogos/whatsapp_com.png"
+  },
+  {
+   "name": "Viber",
+   "domain": "viber.com",
+   "category": "tech",
+   "senders": [
+    "Viber"
+   ],
+   "logo": "orglogos/viber_com.png"
+  },
+  {
+   "name": "Яндекс (Яндекс ID)",
+   "domain": "yandex.ru",
+   "category": "tech",
+   "senders": [
+    "Yandex",
+    "Yandex.ID",
+    "YandexID"
+   ],
+   "logo": "orglogos/yandex_ru.png"
+  },
+  {
+   "name": "Сбер ID",
+   "domain": "id.sber.ru",
+   "category": "tech",
+   "senders": [
+    "SberID",
+    "Sber ID"
+   ],
+   "logo": "orglogos/id_sber_ru.png"
+  },
+  {
+   "name": "Google",
+   "domain": "google.com",
+   "category": "tech",
+   "senders": [
+    "Google"
+   ],
+   "logo": "orglogos/google_com.png"
+  },
+  {
+   "name": "Apple",
+   "domain": "apple.com",
+   "category": "tech",
+   "senders": [
+    "Apple"
+   ],
+   "logo": "orglogos/apple_com.png"
+  },
+  {
+   "name": "Microsoft",
+   "domain": "microsoft.com",
+   "category": "tech",
+   "senders": [
+    "Microsoft"
+   ],
+   "logo": "orglogos/microsoft_com.png"
+  },
+  {
+   "name": "Samsung",
+   "domain": "samsung.com",
+   "category": "tech",
+   "senders": [
+    "Samsung"
+   ],
+   "logo": "orglogos/samsung_com.png"
+  },
+  {
+   "name": "Steam",
+   "domain": "steampowered.com",
+   "category": "tech",
+   "senders": [
+    "Steam"
+   ],
+   "logo": "orglogos/steampowered_com.png"
+  },
+  {
+   "name": "Discord",
+   "domain": "discord.com",
+   "category": "tech",
+   "senders": [
+    "Discord"
+   ],
+   "logo": "orglogos/discord_com.png"
+  },
+  {
+   "name": "TikTok",
+   "domain": "tiktok.com",
+   "category": "tech",
+   "senders": [
+    "TikTok"
+   ],
+   "logo": "orglogos/tiktok_com.png"
+  },
+  {
+   "name": "Rutube",
+   "domain": "rutube.ru",
+   "category": "media",
+   "senders": [
+    "RUTUBE"
+   ],
+   "logo": "orglogos/rutube_ru.png"
+  },
+  {
+   "name": "Дзен",
+   "domain": "dzen.ru",
+   "category": "media",
+   "senders": [
+    "Dzen"
+   ],
+   "logo": "orglogos/dzen_ru.png"
+  },
+  {
+   "name": "2ГИС",
+   "domain": "2gis.ru",
+   "category": "tech",
+   "senders": [
+    "2GIS"
+   ],
+   "logo": "orglogos/2gis_ru.png"
+  },
+  {
+   "name": "Кинопоиск",
+   "domain": "kinopoisk.ru",
+   "category": "media",
+   "senders": [
+    "Kinopoisk"
+   ],
+   "logo": "orglogos/kinopoisk_ru.png"
+  },
+  {
+   "name": "Иви",
+   "domain": "ivi.ru",
+   "category": "media",
+   "senders": [
+    "ivi",
+    "ivi.ru"
+   ],
+   "logo": "orglogos/ivi_ru.png"
+  },
+  {
+   "name": "Okko",
+   "domain": "okko.tv",
+   "category": "media",
+   "senders": [
+    "Okko"
+   ],
+   "logo": "orglogos/okko_tv.png"
+  },
+  {
+   "name": "Wink",
+   "domain": "wink.ru",
+   "category": "media",
+   "senders": [
+    "Wink"
+   ],
+   "logo": "orglogos/wink_ru.png"
+  },
+  {
+   "name": "START",
+   "domain": "start.ru",
+   "category": "media",
+   "senders": [
+    "START"
+   ],
+   "logo": "orglogos/start_ru.png"
+  },
+  {
+   "name": "Premier",
+   "domain": "premier.one",
+   "category": "media",
+   "senders": [
+    "PREMIER"
+   ],
+   "logo": "orglogos/premier_one.png"
+  },
+  {
+   "name": "KION",
+   "domain": "kion.ru",
+   "category": "media",
+   "senders": [
+    "KION"
+   ],
+   "logo": "orglogos/kion_ru.png"
+  },
+  {
+   "name": "Яндекс Плюс",
+   "domain": "plus.yandex.ru",
+   "category": "media",
+   "senders": [
+    "YandexPlus",
+    "Yandex.Plus",
+    "Yandex Plus"
+   ],
+   "logo": "orglogos/plus_yandex_ru.png"
+  },
+  {
+   "name": "Литрес",
+   "domain": "litres.ru",
+   "category": "media",
+   "senders": [
+    "Litres"
+   ],
+   "logo": "orglogos/litres_ru.png"
+  },
+  {
+   "name": "Звук",
+   "domain": "zvuk.com",
+   "category": "media",
+   "senders": [
+    "Zvuk",
+    "Zvuk.com"
+   ],
+   "logo": "orglogos/zvuk_com.png"
+  },
+  {
+   "name": "hh.ru",
+   "domain": "hh.ru",
+   "category": "other",
+   "senders": [
+    "hh.ru",
+    "HeadHunter"
+   ],
+   "logo": "orglogos/hh_ru.png"
+  },
+  {
+   "name": "Авто.ру",
+   "domain": "auto.ru",
+   "category": "other",
+   "senders": [
+    "Auto.ru",
+    "Autoru"
+   ],
+   "logo": "orglogos/auto_ru.png"
+  },
+  {
+   "name": "Дром",
+   "domain": "drom.ru",
+   "category": "other",
+   "senders": [
+    "Drom",
+    "Drom.ru"
+   ],
+   "logo": "orglogos/drom_ru.png"
+  },
+  {
+   "name": "Циан",
+   "domain": "cian.ru",
+   "category": "other",
+   "senders": [
+    "CIAN",
+    "cian.ru"
+   ],
+   "logo": "orglogos/cian_ru.png"
+  },
+  {
+   "name": "Домклик",
+   "domain": "domclick.ru",
+   "category": "other",
+   "senders": [
+    "DomClick"
+   ],
+   "logo": "orglogos/domclick_ru.png"
+  },
+  {
+   "name": "СберЗдоровье (ДокДок)",
+   "domain": "sberhealth.ru",
+   "category": "health",
+   "senders": [
+    "SberZdorovie",
+    "SberHealth",
+    "SberZdorovye",
+    "DocDoc"
+   ],
+   "logo": "orglogos/sberhealth_ru.png"
+  },
+  {
+   "name": "Инвитро",
+   "domain": "invitro.ru",
+   "category": "health",
+   "senders": [
+    "INVITRO"
+   ],
+   "logo": "orglogos/invitro_ru.png"
+  },
+  {
+   "name": "Гемотест",
+   "domain": "gemotest.ru",
+   "category": "health",
+   "senders": [
+    "Gemotest"
+   ],
+   "logo": "orglogos/gemotest_ru.png"
+  },
+  {
+   "name": "Хеликс",
+   "domain": "helix.ru",
+   "category": "health",
+   "senders": [
+    "Helix"
+   ],
+   "logo": "orglogos/helix_ru.png"
+  },
+  {
+   "name": "KDL",
+   "domain": "kdl.ru",
+   "category": "health",
+   "senders": [
+    "KDL"
+   ],
+   "logo": "orglogos/kdl_ru.png"
+  },
+  {
+   "name": "Медси",
+   "domain": "medsi.ru",
+   "category": "health",
+   "senders": [
+    "MEDSI"
+   ],
+   "logo": "orglogos/medsi_ru.png"
+  },
+  {
+   "name": "ПроДокторов",
+   "domain": "prodoctorov.ru",
+   "category": "health",
+   "senders": [
+    "ProDoctorov"
+   ],
+   "logo": "orglogos/prodoctorov_ru.png"
+  }
+ ]
+}

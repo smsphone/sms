@@ -1,0 +1,57 @@
+# Пример службы systemd для pc-bridge. Поправьте пользователя и пути под свою машину.
+# Пользователь: sudo useradd --system --home /var/lib/pc-bridge --shell /usr/sbin/nologin pcbridge
+# Данные:       sudo install -d -o pcbridge -g pcbridge -m 700 /var/lib/pc-bridge
+[Unit]
+Description=pc-bridge: SMS и звонки с телефона в браузере
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pcbridge
+Group=pcbridge
+WorkingDirectory=/opt/pc-bridge
+Environment=NODE_ENV=production
+Environment=PORT=8790
+Environment=HOST=0.0.0.0
+Environment=DATA_DIR=/var/lib/pc-bridge
+# Имена, под которыми страницу открывают в браузере (через запятую). Замените на свои:
+# адрес в домашней сети и/или имя в VPN. Запрос с другим Host отклоняется (защита от DNS rebinding).
+Environment=ALLOWED_HOSTS=server.example.ts.net
+# Страница и вход в браузере — только по HTTPS (deny) или и по обычному HTTP (allow, только для доверенной сети).
+Environment=BROWSER_HTTP=deny
+# Свой TLS без прокси: сертификат и ключ (оба файла должны быть доступны пользователю pcbridge).
+#Environment=TLS_CERT=/etc/pc-bridge/cert.pem
+#Environment=TLS_KEY=/etc/pc-bridge/key.pem
+#Environment=TLS_PORT=8791
+ExecStart=/usr/bin/node server.js
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+# Ограничения
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/pc-bridge
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelLogs=true
+ProtectClock=true
+ProtectHostname=true
+RestrictRealtime=true
+
+[Install]
+WantedBy=multi-user.target

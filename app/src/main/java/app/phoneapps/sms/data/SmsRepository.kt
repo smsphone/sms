@@ -1,0 +1,261 @@
+package app.phoneapps.sms.data
+
+import android.Manifest
+import android.app.PendingIntent
+import android.content.ContentUris
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Telephony
+import android.provider.Telephony.Sms
+import android.telephony.SmsManager
+import app.phoneapps.sms.BuildConfig
+import app.phoneapps.sms.demo.Demo
+import app.phoneapps.sms.receive.SmsStatusReceiver
+import app.phoneapps.sms.smart.BankRegistry
+import app.phoneapps.sms.smart.Classifier
+import app.phoneapps.sms.smart.SenderInfo
+import app.phoneapps.sms.smart.Senders
+import app.phoneapps.sms.smart.Verdict
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.withContext
+
+/**
+ * Источник истины для SMS — системный провайдер Telephony. Репозиторий держит в памяти
+ * готовый снимок (диалоги, спам, сообщения по диалогам) и пересобирает его при изменениях:
+ * ContentObserver на Telephony.Sms и MmsSms (callbackFlow), смена настроек классификации, свои записи.
+ */
+@OptIn(FlowPreview::class)
+class SmsRepository(
+    private val ctx: Context,
+    private val store: LocalStore,
+    val registry: BankRegistry,
+    private val contacts: ContactsCache,
+    private val settings: SettingsRepo,
+    scope: CoroutineScope,
+) {
+    /** Свои изменения, которых провайдер не видит: решения пользователя (LocalStore), смена роли, отправка. */
+    private val trigger = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    /**
+     * Снимок для экранов. Пока на него подписаны, наблюдатель за SMS/MMS включён и список пересобирается сам
+     * (пачка изменений за 150 мс — одно чтение). Без подписчиков через 5 с наблюдатель снимается,
+     * а последний снимок остаётся в кеше: экран после возврата сразу видит прошлый список, затем свежий.
+     */
+    val state: StateFlow<Snapshot> = merge(
+        // Демо-сборка: системные SMS не трогаем совсем, даже наблюдателем.
+        if (BuildConfig.DEMO) emptyFlow() else ctx.contentResolver.contentChanges(Sms.CONTENT_URI, Telephony.MmsSms.CONTENT_URI),
+        trigger,
+        // Настройки, влияющие на классификацию, пересчитывают список.
+        settings.flow.map { Triple(it.filterEnabled, it.bankBadges, it.riskWarnings) }.distinctUntilChanged().drop(1).map { },
+    )
+        .debounce(150)
+        .onStart { emit(Unit) }
+        // Ошибка чтения не затирает прошлый снимок.
+        .mapNotNull { runCatching { load() }.getOrNull() }
+        .stateIn(scope, SharingStarted.WhileSubscribed(5_000), Snapshot.EMPTY)
+
+    /** Сообщения одного диалога (из того же снимка, поэтому кеш и наблюдатель общие). */
+    fun thread(threadId: Long): Flow<List<Item>> = state.map { it.threads[threadId].orEmpty() }.distinctUntilChanged()
+
+    fun requestRefresh() { trigger.tryEmit(Unit) }
+
+    private fun canRead() = ctx.checkSelfPermission(Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED
+
+    /** Кто отправитель: контакт, банк из реестра, похожее на банк имя, решения пользователя. */
+    fun identify(address: String, prefs: Map<String, SenderPref> = store.senderPrefs()): SenderInfo {
+        val kind = Senders.kind(address)
+        val pref = prefs[Senders.prefKey(address)]
+        // Контакт из книги телефона или скрытый контакт «Телефона»: для логики это одно и то же.
+        val hit = if (kind == Senders.Kind.PHONE || kind == Senders.Kind.SHORT) contacts.lookup(address) else null
+        val contact = hit?.name
+        val bank = registry.match(address, kind)
+        val lookalike = if (bank == null && contact == null) registry.lookalike(address, kind) else null
+        return SenderInfo(
+            address = address,
+            kind = kind,
+            contactName = contact,
+            hiddenContact = hit?.hidden == true,
+            bank = bank,
+            official = bank?.names?.singleOrNull()?.let { registry.official(it) },
+            lookalikeOf = lookalike,
+            userTrusted = pref?.trusted == true,
+            allSpam = pref?.allSpam == true,
+            org = if (bank == null && contact == null && lookalike == null) app.phoneapps.sms.smart.Orgs.match(address, kind) else null,
+            number = if (kind == Senders.Kind.PHONE && contact == null && bank == null && lookalike == null)
+                app.phoneapps.sms.smart.NumberInfo.get(ctx, address) else null,
+        )
+    }
+
+    fun verdict(msgId: Long, body: String, sender: SenderInfo, s: AppSettings, overrides: Map<Long, Boolean>): Verdict {
+        val base = Classifier.classify(body, sender)
+        var hidden = s.filterEnabled && base.hidden
+        var user = false
+        if (sender.allSpam) { hidden = true; user = true }
+        overrides[msgId]?.let { hidden = it; user = true }
+        return base.copy(hidden = hidden, userSet = user)
+    }
+
+    private suspend fun load(): Snapshot = withContext(Dispatchers.IO) {
+        if (!BuildConfig.DEMO && !canRead()) return@withContext Snapshot(true, emptyList(), emptyList(), emptyMap())
+        val s = settings.current()
+        val overrides = store.overrides()
+        val fps = store.overrideFingerprints()
+        val stale = HashSet<Long>()
+        val prefs = store.senderPrefs()
+        val senders = HashMap<String, SenderInfo>()
+        val all = ArrayList<Item>(1024)
+        var scanned = false // системная база прочитана целиком: только тогда можно убирать отметки пропавших сообщений
+        fun add(m: Msg) {
+            val info = senders.getOrPut(m.address) { identify(m.address, prefs) }
+            // Отметка «спам/не спам» другого сообщения с тем же id (старое удалили, id достался новому) — не наша.
+            val fp = fps[m.id]
+            if (fp != null && fp != LocalStore.fingerprint(m.address, m.date, m.body)) stale += m.id
+            val v = if (m.incoming) verdict(m.id, m.body, info, s, if (m.id in stale) emptyMap() else overrides) else Verdict.NONE
+            all += Item(m, v, info)
+        }
+        // Демо-сборка: вымышленные диалоги идут через тот же разбор (отправители, банки, спам, риски).
+        if (BuildConfig.DEMO) Demo.messages().forEach(::add) else ctx.contentResolver.query(
+            Sms.CONTENT_URI,
+            arrayOf(Sms._ID, Sms.THREAD_ID, Sms.ADDRESS, Sms.BODY, Sms.DATE, Sms.TYPE, Sms.READ, Sms.SUBSCRIPTION_ID),
+            "${Sms.TYPE} != ${Sms.MESSAGE_TYPE_DRAFT}", null, "${Sms.DATE} DESC",
+        )?.use { c ->
+            scanned = true
+            while (c.moveToNext()) {
+                add(Msg(
+                    id = c.getLong(0), threadId = c.getLong(1), address = c.getString(2) ?: "",
+                    body = c.getString(3) ?: "", date = c.getLong(4), type = c.getInt(5),
+                    read = c.getInt(6) != 0, subId = if (c.isNull(7)) -1 else c.getInt(7),
+                ))
+            }
+        }
+        // Отметки сообщений, которых больше нет, убираем: их id может занять новое сообщение.
+        if (scanned) {
+            val ids = all.mapTo(HashSet()) { it.msg.id }
+            overrides.keys.filterTo(stale) { it !in ids }
+            runCatching { store.dropOverrides(stale) }
+        }
+        val byThread = LinkedHashMap<Long, MutableList<Item>>()
+        for (it in all) byThread.getOrPut(it.msg.threadId) { ArrayList() }.add(it)
+        val conversations = ArrayList<Conversation>()
+        for ((tid, list) in byThread) {
+            val visible = list.firstOrNull { !it.verdict.hidden } ?: continue
+            val unread = list.count { it.msg.incoming && !it.msg.read && !it.verdict.hidden }
+            val addr = list.firstOrNull { it.msg.address.isNotBlank() }?.msg?.address ?: ""
+            conversations += Conversation(tid, addr, visible, unread, senders[addr] ?: identify(addr, prefs))
+        }
+        val spam = all.filter { it.verdict.hidden }
+        val threads = byThread.mapValues { (_, v) -> v.asReversed().toList() }
+        Snapshot(true, conversations, spam, threads)
+    }
+
+    suspend fun markRead(threadId: Long) = withContext(Dispatchers.IO) {
+        if (BuildConfig.DEMO) Demo.markRead(threadId) else runCatching {
+            ctx.contentResolver.update(Sms.CONTENT_URI, ContentValues().apply { put(Sms.READ, 1); put(Sms.SEEN, 1) },
+                "${Sms.THREAD_ID}=? AND ${Sms.READ}=0", arrayOf(threadId.toString()))
+        }
+        requestRefresh()
+    }
+
+    suspend fun deleteMessage(id: Long) = withContext(Dispatchers.IO) {
+        if (BuildConfig.DEMO) Demo.deleteMessage(id)
+        else runCatching { ctx.contentResolver.delete(ContentUris.withAppendedId(Sms.CONTENT_URI, id), null, null) }
+        store.setOverride(id, null)
+        requestRefresh()
+    }
+
+    suspend fun deleteThread(threadId: Long) = withContext(Dispatchers.IO) {
+        if (BuildConfig.DEMO) Demo.deleteThread(threadId)
+        else runCatching {
+            // Сначала id сообщений диалога: их отметки «спам/не спам» уходят вместе с ними.
+            val ids = ctx.contentResolver.query(Sms.CONTENT_URI, arrayOf(Sms._ID), "${Sms.THREAD_ID}=?", arrayOf(threadId.toString()), null)
+                ?.use { c -> buildList { while (c.moveToNext()) add(c.getLong(0)) } }.orEmpty()
+            ctx.contentResolver.delete(Sms.CONTENT_URI, "${Sms.THREAD_ID}=?", arrayOf(threadId.toString()))
+            store.dropOverrides(ids)
+        }
+        requestRefresh()
+    }
+
+    suspend fun setHidden(id: Long, hidden: Boolean) = withContext(Dispatchers.IO) {
+        // Отпечаток сообщения рядом с отметкой: если id потом достанется другому сообщению, отметка к нему не перейдёт.
+        val fp = if (BuildConfig.DEMO) null else runCatching {
+            ctx.contentResolver.query(ContentUris.withAppendedId(Sms.CONTENT_URI, id), arrayOf(Sms.ADDRESS, Sms.DATE, Sms.BODY), null, null, null)
+                ?.use { c -> if (c.moveToFirst()) LocalStore.fingerprint(c.getString(0) ?: "", c.getLong(1), c.getString(2) ?: "") else null }
+        }.getOrNull()
+        store.setOverride(id, hidden, fp); requestRefresh()
+    }
+
+    suspend fun setSender(address: String, trusted: Boolean, allSpam: Boolean) = withContext(Dispatchers.IO) {
+        store.setSender(Senders.prefKey(address), trusted, allSpam); requestRefresh()
+    }
+
+    fun threadIdFor(address: String): Long =
+        if (BuildConfig.DEMO) Demo.threadIdFor(address) else Telephony.Threads.getOrCreateThreadId(ctx, address)
+
+    /** Отправка: сначала запись в «Исходящие» (это обязанность SMS-приложения по умолчанию), затем SmsManager. Возвращает id записи. */
+    suspend fun send(address: String, text: String, subId: Int = -1): Long = withContext(Dispatchers.IO) {
+        // Демо-сборка: ничего не отправляется и не записывается в «Исходящие».
+        if (BuildConfig.DEMO) { Demo.toast(ctx); return@withContext -1L }
+        val values = ContentValues().apply {
+            put(Sms.ADDRESS, address); put(Sms.BODY, text); put(Sms.DATE, System.currentTimeMillis())
+            put(Sms.READ, 1); put(Sms.SEEN, 1); put(Sms.TYPE, Sms.MESSAGE_TYPE_OUTBOX)
+            if (subId >= 0) put(Sms.SUBSCRIPTION_ID, subId)
+        }
+        val uri = ctx.contentResolver.insert(Sms.Outbox.CONTENT_URI, values) ?: error("Не удалось сохранить сообщение")
+        try {
+            val sm = smsManager(subId)
+            val parts = sm.divideMessage(text)
+            val intents = ArrayList<PendingIntent>(parts.size)
+            parts.indices.forEach { i ->
+                val it = Intent(ctx, SmsStatusReceiver::class.java)
+                    .setAction(SmsStatusReceiver.ACTION_SENT)
+                    .setData(uri.buildUpon().appendQueryParameter("part", i.toString()).build())
+                    .putExtra(SmsStatusReceiver.EXTRA_URI, uri.toString())
+                    .putExtra(SmsStatusReceiver.EXTRA_PART, i)
+                    .putExtra(SmsStatusReceiver.EXTRA_PARTS, parts.size)
+                intents += PendingIntent.getBroadcast(ctx, 0, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            }
+            if (parts.size > 1) sm.sendMultipartTextMessage(address, null, parts, intents, null)
+            else sm.sendTextMessage(address, null, text, intents[0], null)
+        } catch (e: Exception) {
+            setType(uri, Sms.MESSAGE_TYPE_FAILED)
+            requestRefresh()
+            throw e
+        }
+        requestRefresh()
+        ContentUris.parseId(uri)
+    }
+
+    fun setType(uri: Uri, type: Int) {
+        if (BuildConfig.DEMO) return
+        runCatching { ctx.contentResolver.update(uri, ContentValues().apply { put(Sms.TYPE, type) }, null, null) }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun smsManager(subId: Int): SmsManager =
+        if (Build.VERSION.SDK_INT >= 31) {
+            val base = ctx.getSystemService(SmsManager::class.java)
+            if (subId >= 0) base.createForSubscriptionId(subId) else base
+        } else {
+            if (subId >= 0) SmsManager.getSmsManagerForSubscriptionId(subId) else SmsManager.getDefault()
+        }
+}

@@ -1,0 +1,45 @@
+# Выкладывает релиз «Сообщения» из ветки release-upload: в ней лежат уже подписанный APK, manifest.json, TAG и NOTES.md
+# (их кладёт scripts/release.py publish, он же заранее проверяет подпись APK). Ключ подписи на GitHub не хранится:
+# сборка и подпись только у автора.
+name: release
+
+on:
+  push:
+    branches: [release-upload]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: release-upload
+
+      - name: Проверить APK по manifest.json
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, sys
+          apps = json.load(open("manifest.json"))["apps"]
+          if len(apps) != 1:
+              sys.exit("в manifest.json должно быть ровно одно приложение")
+          for pkg, a in apps.items():
+              data = open(a["file"], "rb").read()
+              if hashlib.sha256(data).hexdigest() != a["sha256"] or len(data) != a["size"]:
+                  sys.exit(f"{a['file']}: не совпадает с manifest.json")
+              print(pkg, a["versionName"], "ok")
+          PY
+
+      - name: Выложить релиз
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(cat TAG)"
+          file=$(python3 -c 'import json; print(next(iter(json.load(open("manifest.json"))["apps"].values()))["file"])')
+          gh release create "$tag" "$file" manifest.json --repo "$GITHUB_REPOSITORY" --target main \
+            --title "Сообщения ${tag#v}" --notes-file NOTES.md
+
+      - name: Удалить ветку загрузки
+        run: git push origin --delete release-upload

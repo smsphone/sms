@@ -1,0 +1,50 @@
+{
+  "comment": "phonepc1 interop vector. Keys/bytes are hex; pubs and ciphertexts are base64url without padding (as on the wire). ciphertext = AES-256-GCM(ciphertext||tag16). commit = SHA-256(phonePub). Response AAD = 'phonepc1 resp ' + path + ' ' + request n.",
+  "phonePriv": "f752645ed19884b3c97954aebd4501d75d6ae40dfc8ffc1bce24cd4b3e853465",
+  "phonePub": "BMndkhEaKNlAqFaQzBlJkxtLQ0jH048l6ShbHZg-3Vl9px1zQWbuqMRxsvlyUrRGE_IQh4ChxHPcKj15hoTRJkQ",
+  "serverPriv": "b876dd429edae48c2a579f5c56f0720dd0ae2493faa5e96057905ec9bf0da698",
+  "serverPub": "BPirO_TS4MkC9fa0z5G0XZtnOyUxPEOvwsRB3YnTeXMc2rmE1fP7NifuOOERlozAURsS3uaIQCVt-earPIqo3ZE",
+  "z": "c21bc63199f68058dc9fdd9606c61c868f8eea4fe4f282f3e66f53d4d2d96db4",
+  "salt": "04c9dd92111a28d940a85690cc1949931b4b4348c7d38f25e9285b1d983edd597da71d734166eea8c471b2f97252b44613f2108780a1c473dc2a3d798684d1264404f8ab3bf4d2e0c902f5f6b4cf91b45d9b673b25313c43afc2c441dd89d379731cdab984d5f3fb3627ee38e111968cc0511b12dee68840256df9e6ab3c8aa8dd91",
+  "k": "68473e4f3aaf07b715155eee6cf9eaa6195ab9c001eb18bf895bb80a8f21af0d",
+  "sasRaw": "401bd245",
+  "sas": "565125",
+  "commit": "q4cppm4Xta2WEjcTUkoxMmrQoyZei4w5vXRWeb7G1TY",
+  "commitHex": "ab8729a66e17b5ad96123713524a31326ad0a3265e8b8c39bd745679bec6d536",
+  "path": "/api/v1/events",
+  "nonce": "000102030405060708090a0b",
+  "aad": "phonepc1 /api/v1/events",
+  "plaintext": "{\"ts\":1766140000000,\"events\":[]}",
+  "ciphertextB64url": "Yn3RwhaOOLqTw5_OW8ja1M-z-F_kmsjo64YWi5_K-Fa5waT2i-Sqj026vl-N9Izg",
+  "envelope": {
+    "d": "AAECAwQFBgcICQoLDA0ODw",
+    "n": "AAECAwQFBgcICQoL",
+    "c": "Yn3RwhaOOLqTw5_OW8ja1M-z-F_kmsjo64YWi5_K-Fa5waT2i-Sqj026vl-N9Izg"
+  },
+  "pairConfirm": {
+    "path": "/api/v1/pair/confirm",
+    "aad": "phonepc1 /api/v1/pair/confirm",
+    "nonce": "303132333435363738393a3b",
+    "plaintext": "{\"ts\":1766140000000,\"name\":\"Test\"}",
+    "envelope": {
+      "d": "AAECAwQFBgcICQoLDA0ODw",
+      "n": "MDEyMzQ1Njc4OTo7",
+      "c": "aklvEPAVC1uarer96UG63d3XTfBkmErXu3uJZliiNynk7QjdN0xorZRisfNhJ5AAiIM"
+    },
+    "response": {
+      "aad": "phonepc1 resp /api/v1/pair/confirm MDEyMzQ1Njc4OTo7",
+      "nonce": "404142434445464748494a4b",
+      "plaintext": "{\"ok\":true,\"deviceId\":\"AAECAwQFBgcICQoLDA0ODw\"}",
+      "n": "QEFCQ0RFRkdISUpL",
+      "c": "pSnq8tkJ3UgVhkrKa0CFJjprwWnpwmynDx1PrjGcmQlBs-4jN6EEVYE0GrbZxQhPekALcUkHReEWLr-dus-S"
+    }
+  },
+  "response": {
+    "requestNonce": "AAECAwQFBgcICQoL",
+    "aad": "phonepc1 resp /api/v1/events AAECAwQFBgcICQoL",
+    "nonce": "202122232425262728292a2b",
+    "plaintext": "{\"ok\":true,\"accepted\":0}",
+    "n": "ICEiIyQlJicoKSor",
+    "c": "DRuTEMqmc2_2Q0-VQTh_6XlTDAyX1_yBHRThU3AEeuustoJA7qYlpg"
+  }
+}

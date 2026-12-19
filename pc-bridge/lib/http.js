@@ -1,0 +1,196 @@
+// Общие HTTP-помощники: заголовки безопасности, JSON, чтение тела, адрес клиента, лимиты, статика.
+import fs from 'node:fs';
+import path from 'node:path';
+
+/** Тело от опознанного клиента (телефон с известным id, браузер с сессией). */
+export const BODY_LIMIT = 256 * 1024;
+/** Тело от неопознанного клиента: подключение, вход, чужие запросы. */
+export const SMALL_BODY = 8 * 1024;
+
+const CSP = "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+
+/** Заголовки, которые ставим на каждый ответ. */
+export function baseHeaders(res, isApi) {
+  res.setHeader('Content-Security-Policy', CSP);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+  res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+  res.setHeader('Cache-Control', isApi ? 'no-store' : 'no-cache');
+}
+
+export function sendJson(res, status, obj, extraHeaders = {}) {
+  if (res.headersSent) { res.end(); return; }
+  const body = JSON.stringify(obj);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body),
+    ...extraHeaders,
+  });
+  res.end(body);
+}
+
+export function sendError(res, status, error, extraHeaders) {
+  sendJson(res, status, { error }, extraHeaders);
+}
+
+export class HttpError extends Error {
+  constructor(status, code) {
+    super(code);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+/** Прочитать тело (не больше BODY_LIMIT) и разобрать JSON-объект. */
+export function readJson(req, limit = BODY_LIMIT) {
+  return new Promise((resolve, reject) => {
+    const declared = Number(req.headers['content-length']);
+    if (declared > limit) { reject(new HttpError(413, 'too_large')); return; }
+    const chunks = [];
+    let size = 0;
+    let failed = false;
+    req.on('data', (chunk) => {
+      if (failed) return;
+      size += chunk.length;
+      if (size > limit) { failed = true; reject(new HttpError(413, 'too_large')); return; }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (failed) return;
+      const text = Buffer.concat(chunks).toString('utf8');
+      if (!text.trim()) { resolve({}); return; }
+      try {
+        const obj = JSON.parse(text);
+        if (!obj || typeof obj !== 'object' || Array.isArray(obj)) throw new Error('not object');
+        resolve(obj);
+      } catch {
+        reject(new HttpError(400, 'bad_json'));
+      }
+    });
+    req.on('error', () => { if (!failed) { failed = true; reject(new HttpError(400, 'bad_request')); } });
+  });
+}
+
+const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+
+/** Соединение с этой же машины (127.0.0.1 или ::1). */
+export function fromLoopback(req) {
+  return LOOPBACK.has(req.socket.remoteAddress);
+}
+
+function lastToken(v) {
+  if (typeof v !== 'string') return '';
+  const parts = v.split(',').map((s) => s.trim()).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : '';
+}
+
+/**
+ * Адрес клиента. X-Forwarded-For доверяем только прокси на этой же машине (берём последний адрес — его дописал прокси).
+ * loopback — проверка «соединение с этой машины» (подменяется в тестах).
+ */
+export function clientIp(req, loopback = fromLoopback) {
+  const peer = req.socket.remoteAddress || '';
+  if (loopback(req)) {
+    const fwd = lastToken(req.headers['x-forwarded-for']);
+    if (fwd) return fwd;
+  }
+  return peer.startsWith('::ffff:') ? peer.slice(7) : peer;
+}
+
+/** Запрос пришёл по HTTPS: свой TLS или локальный прокси с X-Forwarded-Proto: https. */
+export function isHttps(req, loopback = fromLoopback) {
+  if (req.socket.encrypted) return true;
+  return loopback(req) && lastToken(req.headers['x-forwarded-proto']).toLowerCase() === 'https';
+}
+
+/** Запрос с этой же машины напрямую, а не через прокси (нет заголовков X-Forwarded-*). */
+export function isDirectLocal(req, loopback = fromLoopback) {
+  return loopback(req) && !req.headers['x-forwarded-for'] && !req.headers['x-forwarded-proto'];
+}
+
+/** Простое скользящее окно: не больше max событий за windowMs на ключ. */
+export class RateLimiter {
+  constructor(max, windowMs) {
+    this.max = max;
+    this.windowMs = windowMs;
+    this.hits = new Map();
+  }
+
+  allow(key, now = Date.now()) {
+    const list = (this.hits.get(key) || []).filter((t) => now - t < this.windowMs);
+    if (list.length >= this.max) { this.hits.set(key, list); return false; }
+    list.push(now);
+    this.hits.set(key, list);
+    return true;
+  }
+
+  prune(now = Date.now()) {
+    for (const [k, list] of this.hits) {
+      const fresh = list.filter((t) => now - t < this.windowMs);
+      if (fresh.length) this.hits.set(k, fresh); else this.hits.delete(k);
+    }
+  }
+}
+
+export function parseCookies(header) {
+  const out = {};
+  if (typeof header !== 'string') return out;
+  for (const part of header.split(';')) {
+    const i = part.indexOf('=');
+    if (i < 0) continue;
+    const k = part.slice(0, i).trim();
+    if (k && !(k in out)) out[k] = part.slice(i + 1).trim();
+  }
+  return out;
+}
+
+const TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json',
+};
+
+/** Статика из public/: читаем список файлов один раз при старте, никаких путей от клиента. */
+export function loadStatic(dir) {
+  const files = new Map();
+  for (const name of fs.readdirSync(dir)) {
+    const full = path.join(dir, name);
+    const ext = path.extname(name);
+    if (!fs.statSync(full).isFile() || !TYPES[ext]) continue;
+    files.set('/' + name, { body: fs.readFileSync(full), type: TYPES[ext] });
+  }
+  if (files.has('/index.html')) files.set('/', files.get('/index.html'));
+  return files;
+}
+
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+/** Страница «откройте по HTTPS» (без скриптов и встроенных стилей: действует тот же CSP). */
+export function httpsRequiredPage(httpsUrl) {
+  const link = httpsUrl ? `<p>Этот сервер отвечает по HTTPS здесь: <a href="${esc(httpsUrl)}">${esc(httpsUrl)}</a></p>` : '';
+  return `<!doctype html>
+<html lang="ru">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Нужен HTTPS</title></head>
+<body>
+<h1>Откройте страницу по HTTPS</h1>
+<p>По обычному HTTP браузер передаёт cookie входа и всю переписку открытым текстом: в общей сети Wi‑Fi их может подслушать любой. Поэтому страница и вход браузера работают только по защищённому соединению.</p>
+${link}
+<p>Как открыть по HTTPS (любой способ):</p>
+<ul>
+<li>Tailscale: на сервере <code>tailscale serve --bg 8790</code>, затем откройте адрес вида <code>https://server.example.ts.net/</code>.</li>
+<li>Свой обратный прокси на этой же машине (например, Caddy: <code>reverse_proxy 127.0.0.1:8790</code>). Прокси должен передавать заголовок <code>X-Forwarded-Proto: https</code>.</li>
+<li>Встроенный TLS: задайте серверу переменные <code>TLS_CERT</code> и <code>TLS_KEY</code> (файлы сертификата и ключа в PEM) и откройте <code>https://</code>-адрес на порту <code>TLS_PORT</code> (по умолчанию 8791).</li>
+<li>На самом сервере страница открывается и без HTTPS: <code>http://127.0.0.1:8790/</code>.</li>
+</ul>
+<p>Если сеть точно доверенная, HTTP можно разрешить переменной <code>BROWSER_HTTP=allow</code>. Это не рекомендуется.</p>
+<p>Телефону HTTPS не нужен: его запросы шифруются самим приложением.</p>
+</body>
+</html>
+`;
+}
