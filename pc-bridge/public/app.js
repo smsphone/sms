@@ -831,7 +831,7 @@ class Feed {
     const title = h('div', { class: 'item-title' }, h('span', { class: 'name', text: titleOf(e) }));
     const tags = h('div', { class: 'item-tags' });
     if (TAG_LABELS[e.tag]) tags.append(h('span', { class: 'tag tag-' + e.tag }, TAG_ICONS[e.tag] ? icon(TAG_ICONS[e.tag]) : null, TAG_LABELS[e.tag]));
-    if (withDevice) tags.append(this.devChip(e));
+    if (withDevice && e.kind !== 'server') tags.append(this.devChip(e)); // событие самого сервера (смена владельца)
 
     const body = h('div', { class: 'item-body' }, title);
     if (e.name && e.from) body.append(h('div', { class: 'number', text: e.from }));

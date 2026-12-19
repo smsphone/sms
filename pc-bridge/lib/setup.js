@@ -13,7 +13,8 @@ const HOUR = 3600000;
 
 /** Ключ адреса для подсчёта попыток: IPv4 целиком, IPv6 — первые 64 бита. */
 export function ipKey(ip) {
-  const s = String(ip || '').toLowerCase();
+  // IPv4 в виде IPv6 (::ffff:192.0.2.1, так его отдаёт сокет с двойным стеком) — это тот же IPv4-адрес.
+  const s = String(ip || '').toLowerCase().replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/, '');
   if (!s.includes(':')) return s;
   const [head, tail = ''] = s.split('::');
   const h = head ? head.split(':') : [];
@@ -67,19 +68,22 @@ export class SetupCode {
   /**
    * Проверить код за постоянное время. 'ok' | 'missing' | 'wrong' | 'rate'.
    * Адрес, исчерпавший попытки, получает 'wrong', даже не сравнивая код: подбирать с него бесполезно.
+   * exempt — эта машина или сеть из SETUP_FROM: общий предел её не останавливает и её попытки не считает (чужой перебор
+   * из сети не запрёт владельца); предел по адресу действует и для неё.
    */
-  check(value, ip) {
+  check(value, ip, { exempt = false } = {}) {
     this.ensure();
     if (typeof value !== 'string' || !value) return 'missing';
     const now = this.clock();
+    for (const [k, v] of this.perIp) if (v.until && v.until <= now) this.perIp.delete(k); // истёкшие паузы
     const key = ipKey(ip);
     const st = this.perIp.get(key);
     if (st && st.until > now) return 'wrong';
     this.wrong = this.wrong.filter((t) => now - t < HOUR);
-    if (this.wrong.length >= SETUP_GLOBAL_MAX) return 'rate';
+    if (!exempt && this.wrong.length >= SETUP_GLOBAL_MAX) return 'rate';
     if (safeEqual(value.replace(/\s+/g, ''), this.code)) return 'ok';
-    this.wrong.push(now);
-    const prev = st && !st.until ? st.wrong : 0; // после истёкшей паузы счёт начинается заново
+    if (!exempt) this.wrong.push(now);
+    const prev = st ? st.wrong : 0; // запись с истёкшей паузой уже удалена: счёт начинается заново
     const next = { wrong: prev + 1, until: 0 };
     if (next.wrong >= SETUP_IP_TRIES) {
       next.wrong = 0;
@@ -87,7 +91,7 @@ export class SetupCode {
       this.log(`pc-bridge: ${SETUP_IP_TRIES} неверных кодов настройки с ${key} — этот адрес ждёт 15 минут`);
     }
     this.perIp.set(key, next);
-    if (this.wrong.length === SETUP_GLOBAL_MAX) {
+    if (!exempt && this.wrong.length === SETUP_GLOBAL_MAX) {
       this.log(`pc-bridge: ${SETUP_GLOBAL_MAX} неверных кодов настройки за час со всей сети — подключение первого телефона приостановлено до конца часа`);
     }
     return 'wrong';

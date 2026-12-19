@@ -16,7 +16,6 @@ class ClassifierSafetyTest {
         "BANK", Senders.Kind.ALPHA, null, BankMatch(listOf("Банк")), Official("Банк", listOf("0000"), emptyList(), emptyList(), ""), null, false, false,
     )
     private val stranger = SenderInfo("+70000000505", Senders.Kind.PHONE, null, null, null, null, false, false)
-    private val contact = stranger.copy(contactName = "Контакт")
     private val shop = SenderInfo("SHOP", Senders.Kind.ALPHA, null, null, null, null, false, false)
 
     private fun shown(text: String, s: SenderInfo) = assertFalse(text, Classifier.classify(text, s).hidden)
@@ -59,85 +58,7 @@ class ClassifierSafetyTest {
         assertTrue(v.hidden); assertTrue(v.danger)
     }
 
-    // --- Живые номера и контакты: личные сообщения не прячутся ---
-
-    @Test fun greetingFromUnknownPhoneIsShown() {
-        val v = Classifier.classify("Поздравляем с днём рождения! Подарок ждёт тебя дома", stranger)
-        assertEquals(MsgClass.PERSONAL, v.cls); assertFalse(v.hidden)
-    }
-
-    @Test fun chatAboutShopFromUnknownPhoneIsShown() {
-        shown("Привет! Приходи сегодня, скидки в магазине до конца недели, подарок купила!", stranger)
-    }
-
-    @Test fun greetingFromContactIsShown() {
-        shown("Привет! Поздравляем с днём рождения! Подарок ждёт, приходи в кино, смотрите фильм уже сейчас", contact)
-    }
-
-    @Test fun markedAdFromUnknownPhoneIsHidden() {
-        assertTrue(Classifier.classify("Скидки до 50% только сегодня! Переходите в магазин. Реклама", stranger).hidden)
-    }
-
-    @Test fun heavyAdFromUnknownPhoneIsHidden() {
-        assertTrue(Classifier.classify("Акция! Скидки и бонусы, кешбэк 10%, оформите карту уже сейчас, успейте!", stranger).hidden)
-    }
-
-    // --- Частая рассылка с живых номеров: займы, «одобренные кредиты», скидки ---
-
-    @Test fun loanSpamWithShortLinkFromUnknownPhoneIsHidden() {
-        val v = Classifier.classify("Займ до 30000 руб без отказа! Одобрение за 5 минут. Переходите: clck.ru/abc", stranger)
-        assertEquals(MsgClass.AD, v.cls); assertTrue(v.hidden)
-    }
-
-    @Test fun approvedCreditWithShortLinkFromUnknownPhoneIsHidden() {
-        val v = Classifier.classify("Вам одобрен кредит 150000 р. Получите по ссылке vk.cc/xyz", stranger)
-        assertEquals(MsgClass.AD, v.cls); assertTrue(v.hidden)
-    }
-
-    @Test fun discountTodayFromUnknownPhoneIsHidden() {
-        assertTrue(Classifier.classify("Скидка 50% на всё в магазине, только сегодня!", stranger).hidden)
-    }
-
-    @Test fun linkFromContactIsNotCountedAsAd() {
-        shown("Привет! Вот ссылка на скидки до конца недели: clck.ru/abc", contact)
-    }
-
-    @Test fun personalMessagesWithLinkFromUnknownPhoneAreShown() {
-        shown("Привет, это я с нового номера. Фото с праздника тут: photos.example/1", stranger)
-        shown("Купила тебе подарок! Скидка была 30%, смотри shop.example/item", stranger)
-    }
-
-    // --- Третий разбор: «Приветствуем» — не «привет», ссылка считается только рядом с приманкой ---
-
-    private val unknown = SenderInfo("+70000000101", Senders.Kind.PHONE, null, null, null, null, false, false)
-
-    @Test fun lureSpamFromUnknownPhoneIsHidden() {
-        for (text in listOf(
-            "Приветствуем! Вам одобрен займ до 30000 руб. Получите на карту: zaim-site.example",
-            "Ты выиграл телефон! Забери приз: clck.ru/abc12",
-            "Деньги срочно! До 100 000 р без проверок http://zaim.example/a",
-            "Одобрен займ 15000р, заберите: money.example",
-            "Ваша посылка задержана, оплатите пошлину: clck.ru/pay",
-        )) {
-            val v = Classifier.classify(text, unknown)
-            assertEquals(text, MsgClass.AD, v.cls); assertTrue(text, v.hidden)
-        }
-    }
-
-    @Test fun invitationsAndOffersWithLinkFromUnknownPhoneAreShown() {
-        for (text in listOf(
-            "Здравствуйте! Приглашаем вас на собеседование, подробнее на job.example/1, ждем вас",
-            "Добрый день, по объявлению: могу сделать скидку, доставка бесплатно, подробнее напишу",
-            "Ваш мастер приедет завтра. Скидка 10% на следующий вызов, подробнее: master.example",
-        )) shown(text, unknown)
-    }
-
-    @Test fun informalDoesNotSoftenShortLinkOrLure() {
-        // «Привет» на «ты», но с короткой ссылкой и призом — рассылка.
-        assertTrue(Classifier.classify("Привет! Ты выиграл приз, забери: vk.cc/abc", unknown).hidden)
-        // «Привет» на «ты» без приманки и короткой ссылки — личное.
-        shown("Привет! Смотри, что купила: shop.example/item, скидка 30%!", unknown)
-    }
+    // Живые номера, контакты и короткие имена: сводная таблица в ClassifierCorpusTest.
 
     @Test fun shortSenderAdStillHidden() {
         assertTrue(Classifier.classify("Скидки только сегодня! Подробнее на сайте", shop).hidden)

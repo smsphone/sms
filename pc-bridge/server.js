@@ -9,7 +9,7 @@
 //   только *.local, *.home.arpa, *.lan, *.internal, *.ts.net;
 //   SETUP_FROM — необязательно: сети (CIDR через запятую), из которых можно подключить первый телефон.
 import fs from 'node:fs';
-import { createApp, listen, listenAdmin } from './lib/app.js';
+import { openApp, listen } from './lib/app.js';
 
 const env = process.env;
 const port = Number(env.PORT || 8790);
@@ -46,10 +46,9 @@ const httpsUrl = tls ? (req) => {
   return /^[A-Za-z0-9.\-[\]:]+$/.test(name) ? `https://${name}:${tlsPort}/` : null;
 } : null;
 
+// openApp занимает папку данных (server.lock): второй сервер на той же папке не запустится.
 let app;
-try { app = createApp({ dataDir, allowedHosts, browserHttp, trustProxy, httpsUrl, setupFrom }); } catch (e) { fail(e.message); }
-app.startTimers();
-listenAdmin(app, app.store.dir);
+try { app = await openApp({ dataDir, allowedHosts, browserHttp, trustProxy, httpsUrl, setupFrom }); } catch (e) { fail(e.message); }
 const servers = [await listen(app, { port, host })];
 console.log(`pc-bridge: HTTP ${host}:${servers[0].port}, данные в ${dataDir}`);
 if (tls) {

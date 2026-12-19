@@ -109,11 +109,8 @@ fun ThreadScreen(threadId: Long, addressArg: String, initialText: String, onBack
     val unread = items.count { it.msg.incoming && !it.msg.read }
     // Ответ — с той SIM, которой шла последняя переписка в любую сторону (сами написали с другой — с неё и отвечаем).
     // SIM вынули или выключили — её subId больше не действует: тогда SIM по умолчанию (-1).
-    // Проверка SIM — системный вызов: только когда меняется переписка или её SIM, а не на каждой перерисовке.
+    // Действует ли SIM, проверяем в момент отправки: её могли вынуть, пока экран открыт.
     val lastSub = items.lastOrNull { it.msg.subId >= 0 }?.msg?.subId ?: -1
-    val subId = remember(threadId, lastSub) {
-        if (lastSub >= 0 && android.telephony.SubscriptionManager.getSlotIndex(lastSub) == android.telephony.SubscriptionManager.INVALID_SIM_SLOT_INDEX) -1 else lastSub
-    }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { Graph.openThread = threadId }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { if (Graph.openThread == threadId) Graph.openThread = -1 }
@@ -219,7 +216,7 @@ fun ThreadScreen(threadId: Long, addressArg: String, initialText: String, onBack
                         // Отправка живёт в области приложения: уход с экрана её не прервёт.
                         val app = ctx.applicationContext
                         Graph.scope.launch {
-                            runCatching { Graph.repo.send(address, t, subId) }
+                            runCatching { Graph.repo.send(address, t, activeSub(lastSub)) }
                                 .onFailure { e -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { Toast.makeText(app, "Не отправлено: " + (e.message ?: "ошибка"), Toast.LENGTH_LONG).show() } }
                         }
                     }
@@ -377,3 +374,7 @@ private fun Composer(text: String, onText: (String) -> Unit, enabled: Boolean, o
         }
     }
 }
+
+/** subId, если эта SIM сейчас в телефоне и включена; иначе -1 (SIM по умолчанию). */
+private fun activeSub(subId: Int): Int =
+    if (subId >= 0 && android.telephony.SubscriptionManager.getSlotIndex(subId) == android.telephony.SubscriptionManager.INVALID_SIM_SLOT_INDEX) -1 else subId

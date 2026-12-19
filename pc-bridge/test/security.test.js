@@ -14,7 +14,7 @@ import { newKeyPair, b64u, sha256 } from '../lib/crypto.js';
 import { SETUP_IP_TRIES, ipKey } from '../lib/setup.js';
 import { SetupCode } from '../lib/setup.js';
 import { JSON_H, postTo, pairPhone, startPhone, browserLogin, tempServer, phoneHeaders, phoneClient, sseReader, quiet, CONFIRM } from './helpers.js';
-import { startServer } from '../lib/app.js';
+import { startServer, createApp } from '../lib/app.js';
 
 const commit = () => b64u(sha256(newKeyPair().pub));
 
@@ -539,27 +539,33 @@ async function addApproved(base, cookie, name) {
   return p;
 }
 
-test('Владелец молчит 30 дней — права переходят к телефону, который был на связи последним', async (t) => {
-  const { base, setup, srv } = await tempServer(t);
+test('Владелец не меняется, сколько бы ни молчал; удалили владельца — владелец тот, кто был на связи последним, и событие в ленте', async (t) => {
+  const logs = [];
+  const { base, setup, srv } = await tempServer(t, { log: (l) => logs.push(l) });
   const p1 = await pairPhone(base, 'Телефон 1', setup());
-  const { cookie } = await browserLogin(base, p1.call);
-  const p2 = await addApproved(base, cookie, 'Телефон 2');
-  const p3 = await addApproved(base, cookie, 'Телефон 3');
+  const owner = await browserLogin(base, p1.call);
+  const p2 = await addApproved(base, owner.cookie, 'Телефон 2');
+  const p3 = await addApproved(base, owner.cookie, 'Телефон 3');
   const day = 24 * 3600000;
-  const [d1, d2, d3] = srv.app.store.devices;
-  d1.lastSeen = Date.now() - 29 * day;
-  let res = await p2.call('/api/v1/devices', { ts: Date.now() });
-  assert.equal(res.body.devices.find((d) => d.owner).id, p1.pairId, '29 дней — ещё владелец');
-  d1.lastSeen = Date.now() - 31 * day;
-  d3.lastSeen = Date.now() - 2 * day;
-  res = await p2.call('/api/v1/devices', { ts: Date.now() }); // p2 только что на связи
-  assert.deepEqual(res.body.devices.map((d) => [d.id, d.owner]), [[p2.pairId, true], [p1.pairId, false], [p3.pairId, false]]);
-  assert.equal(d2, srv.app.store.devices[0]);
-  res = await p2.call('/api/v1/devices/remove', { ts: Date.now(), id: p1.pairId });
-  assert.deepEqual(res.body, { ok: true }, 'новый владелец отключает потерянный телефон');
-  // Сессия, вход которой подтвердил прежний владелец, прав больше не имеет.
-  const r = await fetch(base + '/api/v1/devices', { headers: { cookie } });
-  assert.equal(r.status, 401, 'телефон отключён — его сессии отозваны');
+  const [d1, d2] = srv.app.store.devices;
+  d1.lastSeen = Date.now() - 365 * day;
+  d2.lastSeen = Date.now() - 2 * day;
+  let res = await p3.call('/api/v1/devices', { ts: Date.now() }); // p3 на связи сейчас
+  assert.equal(res.body.devices.find((d) => d.owner).id, p1.pairId, 'молчащий год владелец — всё ещё владелец');
+
+  const r = await fetch(base + '/api/v1/devices/' + encodeURIComponent(p1.pairId), { method: 'DELETE', headers: { cookie: owner.cookie } });
+  assert.equal(r.status, 200);
+  res = await p2.call('/api/v1/devices', { ts: Date.now() });
+  assert.deepEqual(res.body.devices.map((d) => [d.id, d.owner]), [[p3.pairId, true], [p2.pairId, false]], 'владелец — p3 (на связи последним), а не p2 (следующий по порядку)');
+  assert.ok(logs.some((l) => /Владелец телефонов: «Телефон 3» \(прежний владелец отключён\)/.test(l)), 'запись в журнале');
+  const viaP3 = await browserLogin(base, p3.call);
+  const list = await (await fetch(base + '/api/v1/events', { headers: { cookie: viaP3.cookie } })).json();
+  const ev = list.events.find((e) => e.kind === 'server');
+  assert.ok(ev, 'событие в ленте');
+  assert.match(ev.text, /«Телефон 3»/);
+  // Телефон не может подделать событие сервера.
+  res = await p3.call('/api/v1/events', { ts: Date.now(), events: [{ id: 'fake', kind: 'server', at: Date.now(), text: 'x' }] });
+  assert.deepEqual(res.body, { ok: true, accepted: 0 });
 });
 
 const toolsDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -593,6 +599,10 @@ test('tools/devices.js: list, owner, remove — на остановленном 
   assert.doesNotMatch(out, /Телефон 1/);
   const state = JSON.parse(fs.readFileSync(path.join(dataDir, 'state.json'), 'utf8'));
   assert.deepEqual(state.devices.map((d) => d.id), [p2.pairId, p3.pairId]);
+  const serverEvents = () => fs.readFileSync(path.join(dataDir, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((e) => e.kind === 'server');
+  assert.match(serverEvents().at(-1).text, /«Телефон 2» \(назначен командой tools\/devices.js\)/, 'смена владельца — событие в ленте');
+  assert.ok(!fs.existsSync(path.join(dataDir, 'setup-code')));
+  assert.ok(!fs.existsSync(path.join(dataDir, 'server.lock')), 'папка освобождена после команды');
 
   // Сервер работает: команда идёт через admin.sock (права 600), изменения видны сразу.
   srv = await startServer({ port: 0, host: '127.0.0.1', dataDir, log: quiet });
@@ -602,6 +612,7 @@ test('tools/devices.js: list, owner, remove — на остановленном 
   assert.equal(fs.statSync(path.join(dataDir, 'admin.sock')).mode & 0o777, 0o600);
   out = (await cli(dataDir, 'owner', p3.pairId)).stdout;
   assert.match(out, /готово/);
+  assert.match(serverEvents().at(-1).text, /«Телефон 3»/);
   const c3 = phoneClient(base, p3.pairId, p3.k); // новый порт
   let res = await c3.call('/api/v1/devices', { ts: Date.now() });
   assert.deepEqual(res.body.devices.map((d) => [d.id, d.owner]), [[p3.pairId, true], [p2.pairId, false]]);
@@ -689,4 +700,78 @@ test('Не владелец: телефон отзывает только под
   assert.equal(r.status, 200, 'владелец — любой');
   res = await p1.call('/api/v1/sessions/revoke', { ts: Date.now(), all: true });
   assert.deepEqual(res.body, { ok: true, revoked: 2 }, 'владелец отзывает все');
+});
+
+test('tools/devices.js без сервера не создаёт код настройки, даже удалив последний телефон', async (t) => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pc-bridge-cli-'));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const srv = await startServer({ port: 0, host: '127.0.0.1', dataDir, log: quiet });
+  const p1 = await pairPhone(`http://127.0.0.1:${srv.port}`, 'Телефон 1', srv.app.setupCode());
+  await new Promise((r) => srv.server.close(r));
+  assert.ok(!fs.existsSync(path.join(dataDir, 'setup-code')));
+  assert.match((await cli(dataDir, 'remove', p1.pairId)).stdout, /готово/);
+  assert.ok(!fs.existsSync(path.join(dataDir, 'setup-code')), 'код появится только при запуске сервера');
+  assert.match((await cli(dataDir, 'list')).stdout, /телефонов нет/);
+});
+
+test('Один сервер на папку данных: server.lock, проверка admin.sock; tools/devices.js не правит папку живого сервера', async (t) => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pc-bridge-lock-'));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const lock = path.join(dataDir, 'server.lock');
+  const srv = await startServer({ port: 0, host: '127.0.0.1', dataDir, log: quiet });
+  t.after(() => srv.server.close());
+  assert.equal(fs.readFileSync(lock, 'utf8').trim(), String(process.pid));
+  assert.equal(fs.statSync(lock).mode & 0o777, 0o600);
+  await assert.rejects(startServer({ port: 0, host: '127.0.0.1', dataDir, log: quiet }), /уже занята процессом/);
+  // Замок потерян (удалили руками), но первый сервер жив и отвечает на admin.sock — второй всё равно не стартует.
+  fs.rmSync(lock);
+  await assert.rejects(startServer({ port: 0, host: '127.0.0.1', dataDir, log: quiet }), /уже отвечает другой сервер/);
+  assert.ok(!fs.existsSync(lock), 'неудачный старт освобождает замок');
+
+  // Замок держит живой процесс, а сокет молчит: tools/devices.js не лезет в папку сам.
+  const quietDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pc-bridge-lock-'));
+  t.after(() => fs.rmSync(quietDir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(quietDir, 'server.lock'), `${process.pid}\n`);
+  await assert.rejects(cli(quietDir, 'list'), /сервер работает \(pid \d+\), но не отвечает/);
+  // Замок от умершего процесса занимается заново.
+  fs.writeFileSync(path.join(quietDir, 'server.lock'), '999999999\n');
+  const srv2 = await startServer({ port: 0, host: '127.0.0.1', dataDir: quietDir, log: quiet });
+  t.after(() => srv2.server.close());
+  assert.equal(fs.readFileSync(path.join(quietDir, 'server.lock'), 'utf8').trim(), String(process.pid));
+});
+
+test('tools/devices.js: только от владельца папки данных', async () => {
+  await assert.rejects(cli(path.join(os.tmpdir(), 'pc-bridge-no-such-dir'), 'list'), /нет папки данных/);
+  if (process.getuid?.() === 0) return; // root может всё; проверка — для обычного пользователя
+  await assert.rejects(cli('/', 'list'), /принадлежит другому пользователю \(uid 0\)[\s\S]*sudo -u pcbridge/);
+});
+
+test('SETUP_FROM: неверная сеть — ошибка при старте', () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pc-bridge-cidr-'));
+  try {
+    for (const bad of ['192.168.0.0/33', '192.168.0.0/24x', '192.168.0.0/-1', '192.168.0.0/', 'fd00::/129', '10.0.0.0/8/8', 'nope/8', '192.168.0.0/0024']) {
+      assert.throws(() => createApp({ dataDir, log: quiet, setupFrom: [bad] }), /SETUP_FROM: неверная сеть/, bad);
+    }
+    for (const good of ['192.168.0.0/24', '10.0.0.1', 'fd00::/8', '0.0.0.0/0']) createApp({ dataDir, log: quiet, setupFrom: [good] }).stop();
+  } finally { fs.rmSync(dataDir, { recursive: true, force: true }); }
+});
+
+test('S1: ::ffff:IPv4 — тот же адрес; истёкшие паузы убираются; эта машина и SETUP_FROM — вне общего предела', () => {
+  assert.equal(ipKey('::ffff:192.0.2.7'), '192.0.2.7');
+  assert.equal(ipKey('::FFFF:192.0.2.7'), '192.0.2.7');
+  let now = 1e12;
+  const sc = new SetupCode(fs.mkdtempSync(path.join(os.tmpdir(), 'pc-bridge-setup-')), quiet, () => now);
+  sc.rotate();
+  for (let i = 0; i < SETUP_IP_TRIES; i++) sc.check('00000000', '::ffff:192.0.2.7');
+  assert.equal(sc.check(sc.code, '192.0.2.7'), 'wrong', 'тот же адрес в двух записях — один счётчик');
+  now += 15 * 60000 + 1;
+  sc.check('00000000', '192.0.2.99');
+  assert.ok(!sc.perIp.has('192.0.2.7'), 'истёкшая пауза удалена при следующей проверке');
+  // Общий предел исчерпан чужими адресами — эта машина и сеть SETUP_FROM всё равно вводят код.
+  for (let i = 0; i < 60; i++) sc.check('00000000', `198.51.100.${i}`);
+  assert.equal(sc.check(sc.code, '203.0.113.1'), 'rate');
+  assert.equal(sc.check(sc.code, '127.0.0.1', { exempt: true }), 'ok');
+  const before = sc.wrong.length;
+  sc.check('00000000', '127.0.0.1', { exempt: true });
+  assert.equal(sc.wrong.length, before, 'попытки исключённых адресов в общий предел не идут');
 });

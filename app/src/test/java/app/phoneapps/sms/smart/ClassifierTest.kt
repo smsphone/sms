@@ -19,18 +19,18 @@ class ClassifierTest {
         org = Org("Служба доставки карт", "", Org.CARD_DELIVERY, null, listOf("+78000000001")))
 
     @Test fun cardCourierIsNotBankImpostor() {
-        val v = Classifier.classify("На встречу с представителем банка назначен курьер +79990000001. Подготовьте паспорт. Поддержка: 88000000001", courier)
+        val v = Classifier.classify("На встречу с представителем банка назначен курьер +70000000001. Подготовьте паспорт. Поддержка: 88000000001", courier)
         assertTrue(v.risks.none { it.level == RiskLevel.DANGER })
     }
 
     @Test fun cardCourierCallbackIsWarnOnly() {
-        val v = Classifier.classify("Здравствуйте. Это банк. Не удалось до вас дозвониться. Перезвоните, пожалуйста, по телефону +7-999-000-00-01", courier)
+        val v = Classifier.classify("Здравствуйте. Это банк. Не удалось до вас дозвониться. Перезвоните, пожалуйста, по телефону +7-000-000-00-01", courier)
         assertTrue(v.risks.isNotEmpty()); assertTrue(v.risks.all { it.level == RiskLevel.WARN })
     }
 
     @Test fun sameTextFromStrangerAlphaIsDanger() {
         val other = courier.copy(org = null)
-        val v = Classifier.classify("Здравствуйте. Это банк. Перезвоните, пожалуйста, по телефону +7-999-000-00-01", other)
+        val v = Classifier.classify("Здравствуйте. Это банк. Перезвоните, пожалуйста, по телефону +7-000-000-00-01", other)
         assertTrue(v.risks.any { it.level == RiskLevel.DANGER })
     }
 
@@ -90,7 +90,7 @@ class ClassifierTest {
     }
 
     @Test fun fakeBankWithCallbackIsDanger() {
-        val v = Classifier.classify("Ваша карта заблокирована. Позвоните по номеру 8 800 123-45-67", stranger)
+        val v = Classifier.classify("Ваша карта заблокирована. Позвоните по номеру 8 800 000-00-01", stranger)
         assertTrue(v.danger)
     }
 

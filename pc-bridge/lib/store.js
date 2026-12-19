@@ -14,6 +14,8 @@ const SEEN_PERSIST = 10 * 60 * 1000;
 export const DEVICE_COLORS = 8;
 
 const KINDS = new Set(['sms', 'call', 'missed']);
+/** В ленте ещё события самого сервера (смена владельца); телефон прислать такое не может. */
+const STORED_KINDS = new Set([...KINDS, 'server']);
 const TAGS = new Set(['bank', 'code', 'spam', 'personal', 'service']);
 
 function str(v, max) {
@@ -25,7 +27,7 @@ function str(v, max) {
 
 /** Событие из events.jsonl: как от телефона, плюс id и имя телефона-отправителя. */
 export function normalizeStored(e) {
-  const ev = normalizeEvent(e);
+  const ev = normalizeEvent(e, STORED_KINDS);
   if (!ev) return null;
   ev.device = typeof e.device === 'string' ? e.device.slice(0, 64) : null;
   ev.deviceName = typeof e.deviceName === 'string' ? e.deviceName.slice(0, 64) : null;
@@ -33,10 +35,10 @@ export function normalizeStored(e) {
 }
 
 /** Привести событие телефона к нашей форме; невалидное → null. */
-export function normalizeEvent(e) {
+export function normalizeEvent(e, kinds = KINDS) {
   if (!e || typeof e !== 'object' || Array.isArray(e)) return null;
   if (typeof e.id !== 'string' || e.id.length < 1 || e.id.length > 128) return null;
-  if (!KINDS.has(e.kind)) return null;
+  if (!kinds.has(e.kind)) return null;
   if (typeof e.at !== 'number' || !Number.isFinite(e.at) || e.at <= 0) return null;
   return {
     id: e.id,

@@ -5,6 +5,7 @@ import net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { randomUUID } from 'node:crypto';
 import {
   AAD, b64u, unb64u, newKeyPair, isUncompressedPoint, sharedSecret, deriveKeys, seal, open,
   sha256, sha256hex, randomToken, safeEqual, safeEqualBuf, randomCode6, headerKey, headerMac,
@@ -35,7 +36,6 @@ const MAX_EVENTS_PER_REQUEST = 200;
 const SYNC_BODY_LIMIT = 8 * 1024 * 1024; // пачка до 500 SMS целиком, в base64
 const TICK_MS = 5000;
 /** Владелец, которого не было видно столько, уступает права телефону, который был на связи последним. */
-const OWNER_IDLE = 30 * 24 * HOUR;
 /** Большое тело: пауза между порциями данных дольше этого — обрыв (408), слот освобождается. */
 const BODY_IDLE_MS = 10000;
 const COOKIE = 'pb_session';
@@ -79,25 +79,33 @@ function cleanName(v, fallback = 'Телефон') {
 export function createApp({
   dataDir, publicDir = DEFAULT_PUBLIC, allowedHosts = [], clock = Date.now,
   browserHttp = 'deny', trustProxy = 'off', loopback = fromLoopback, log = console.log, httpsUrl = null,
-  setupFrom = [], bodyIdleMs = BODY_IDLE_MS,
+  setupFrom = [], bodyIdleMs = BODY_IDLE_MS, offline = false,
 } = {}) {
   const store = new Store(dataDir);
   store.load();
   store.applyRetention();
   const setup = new SetupCode(store.dir, log);
-  if (!store.devices.length) setup.ensure(); else setup.clear();
+  // offline — tools/devices.js при остановленном сервере: код настройки не создаём, не меняем и не удаляем.
+  if (!offline) { if (!store.devices.length) setup.ensure(); else setup.clear(); }
   const files = loadStatic(publicDir);
   const serveLogo = logoServer(publicDir);
   const hosts = new Set(allowedHosts.map((h) => h.toLowerCase()));
   // SETUP_FROM: из каких сетей можно занять свободный сервер (пусто — из любых).
   const setupNets = new net.BlockList();
   for (const cidr of setupFrom) {
-    const [addr, bits] = cidr.split('/');
+    const parts = String(cidr).split('/');
+    const [addr, bits] = parts;
     const type = net.isIPv6(addr) ? 'ipv6' : 'ipv4';
-    if (!net.isIP(addr)) throw new Error('SETUP_FROM: неверная сеть ' + cidr);
-    setupNets.addSubnet(addr, bits === undefined ? (type === 'ipv6' ? 128 : 32) : Number(bits), type);
+    const max = type === 'ipv6' ? 128 : 32;
+    // Префикс — только 1–3 цифры в пределах семейства: «/24x», «/-1», «/33» для IPv4 — ошибка при старте, а не тихо «вся сеть».
+    if (parts.length > 2 || !net.isIP(addr) || (bits !== undefined && (!/^\d{1,3}$/.test(bits) || Number(bits) > max))) {
+      throw new Error('SETUP_FROM: неверная сеть ' + cidr);
+    }
+    setupNets.addSubnet(addr, bits === undefined ? max : Number(bits), type);
   }
-  const setupAllowed = (addr) => !setupFrom.length || (net.isIP(addr) ? setupNets.check(addr, net.isIPv6(addr) ? 'ipv6' : 'ipv4') : false);
+  const familyOf = (addr) => (net.isIPv6(addr) ? 'ipv6' : 'ipv4');
+  const setupAllowed = (addr) => !setupFrom.length || (net.isIP(addr) ? setupNets.check(addr, familyOf(addr)) : false);
+  const loopbackIp = (addr) => /^(127\.|::ffff:127\.)/.test(addr) || addr === '::1';
 
   // pairId → {pairId, name, commit, server, at, k, sas, phoneConfirmed, approved}
   const pending = new Map();
@@ -250,22 +258,20 @@ export function createApp({
 
   const seenAt = (d) => d.lastSeen || d.pairedAt || 0;
 
+  /** Смена владельца: запись в журнал и событие в ленте (его видят все вошедшие браузеры). */
+  function ownerChanged(d, why) {
+    const text = `Владелец телефонов: «${d.name}» (${why})`;
+    log('pc-bridge: ' + text);
+    const ev = { id: randomUUID(), kind: 'server', at: Date.now(), from: '', name: 'Сервер', text, tag: null, code: null, note: null, logo: null, device: null, deviceName: null };
+    for (const added of store.addEvents([ev])) broadcast('event', added);
+  }
+
   /**
    * Владелец — первый в списке телефонов: только он (и браузер, вход которого он подтвердил) разрешает и удаляет
-   * телефоны. Если владельца не видно 30 дней (потерян, сломан), права переходят к телефону, который был на связи
-   * последним, — иначе управлять телефонами было бы некому. Вручную: tools/devices.js owner <id>.
+   * телефоны. Сам он не меняется, сколько бы ни молчал. Владельца удалили — владельцем становится телефон, который был
+   * на связи последним. Потерян, но не удалён — tools/devices.js owner <id> на машине сервера.
    */
-  function currentOwner() {
-    const first = store.devices[0];
-    if (!first || store.devices.length < 2 || Date.now() - seenAt(first) <= OWNER_IDLE) return first || null;
-    const next = store.devices.slice(1).reduce((a, b) => (seenAt(b) > seenAt(a) ? b : a));
-    if (seenAt(next) <= seenAt(first)) return first;
-    store.setOwner(next.id);
-    log(`pc-bridge: владелец «${first.name}» не выходил на связь 30 дней — владельцем стал «${next.name}»`);
-    setImmediate(broadcastState);
-    return next;
-  }
-  const isOwner = (d) => !!d && currentOwner() === d;
+  const isOwner = (d) => !!d && store.devices[0] === d;
   /**
    * Сессия браузера управляет телефонами (разрешить, отклонить, отключить), только если её вход подтвердил
    * телефон-владелец. Сессия от другого телефона получает его права, а не больше: иначе обход S5.
@@ -281,7 +287,6 @@ export function createApp({
 
   /** Телефоны и заявки (для браузера с сессией и для подключённого телефона). */
   function devicesView() {
-    currentOwner(); // передача прав — до того, как строим список
     return { devices: store.devices.map(deviceView), pending: revealedPending().map(pendingView) };
   }
 
@@ -320,7 +325,8 @@ export function createApp({
     if (first) {
       setup.ensure();
       if (!setupAllowed(ip(req))) return sendError(res, 403, 'setup_from');
-      const r = setup.check(body.setup, ip(req));
+      const from = ip(req);
+      const r = setup.check(body.setup, from, { exempt: loopbackIp(from) || (setupFrom.length > 0 && setupAllowed(from)) });
       if (r === 'rate') return sendError(res, 429, 'rate');
       if (r !== 'ok') return sendError(res, 403, r === 'missing' ? 'setup_required' : 'setup_wrong');
     }
@@ -425,6 +431,7 @@ export function createApp({
 
   /** Удалить телефон. Если он был последним — сервер снова свободен, все браузеры выходят. События остаются. */
   function removeDevice(id) {
+    const wasOwner = store.devices[0]?.id === id;
     if (!store.removeDevice(id)) return false;
     // Зеркало и очередь команд телефона удаляем вместе с ним; его ожидание завершаем.
     waiters.get(id)?.finish(false);
@@ -435,7 +442,7 @@ export function createApp({
     if (!store.devices.length) {
       store.unclaim();
       pending.clear();
-      setup.rotate(); // сервер снова свободен: следующему «первому» телефону нужен новый код
+      if (!offline) setup.rotate(); // сервер снова свободен: следующему «первому» телефону нужен новый код
       for (const l of [...logins.values()]) expireLogin(l);
       broadcastState();
       closeStreams();
@@ -443,6 +450,12 @@ export function createApp({
       // Входы, которые подтвердил этот телефон, уходят вместе с ним (потерянный телефон — потерянные сессии).
       const own = store.listSessions().filter(([, x]) => x.by === id).map(([hash]) => hash);
       if (own.length) { store.removeSessions(own); closeStreams((st) => own.includes(st.hash)); }
+      if (wasOwner) {
+        // Владельцем становится телефон, который был на связи последним (он, скорее всего, в руках у хозяина).
+        const next = store.devices.reduce((a, b) => (seenAt(b) > seenAt(a) ? b : a));
+        store.setOwner(next.id);
+        ownerChanged(next, 'прежний владелец отключён');
+      }
       broadcastState();
     }
     return true;
@@ -992,7 +1005,6 @@ export function createApp({
       limitCommands.prune();
       prunePending();
       pruneLogins();
-      currentOwner();
     }, HOUR));
     for (const t of timers) t.unref();
   }
@@ -1011,13 +1023,16 @@ export function createApp({
    */
   function admin({ cmd, id } = {}) {
     if (cmd === 'list') {
-      currentOwner();
       return { ok: true, devices: store.devices.map((d) => ({ id: d.id, name: d.name, pairedAt: d.pairedAt, lastSeen: d.lastSeen || null, owner: isOwner(d) })) };
     }
     if (cmd !== 'remove' && cmd !== 'owner') return { ok: false, error: 'command' };
     if (!deviceById(id)) return { ok: false, error: 'not_found' };
     if (cmd === 'remove') removeDevice(id);
-    else { store.setOwner(id); broadcastState(); }
+    else if (store.devices[0]?.id !== id) {
+      store.setOwner(id);
+      ownerChanged(deviceById(id), 'назначен командой tools/devices.js');
+      broadcastState();
+    }
     return { ok: true };
   }
 
@@ -1032,7 +1047,7 @@ export function listen(app, { port = 8790, host = '0.0.0.0', tls = null } = {}) 
   server.headersTimeout = 20000;
   server.requestTimeout = 30000;
   const origClose = server.close.bind(server);
-  server.close = (cb) => { app.stop(); app.adminServer?.close(); server.closeAllConnections?.(); return origClose(cb); };
+  server.close = (cb) => { app.stop(); app.adminServer?.close(); app.releaseLock?.(); server.closeAllConnections?.(); return origClose(cb); };
   return new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, host, () => {
@@ -1042,12 +1057,64 @@ export function listen(app, { port = 8790, host = '0.0.0.0', tls = null } = {}) 
   });
 }
 
+/** pid процесса, держащего <data>/server.lock, если он жив; иначе null. */
+export function lockHolder(dir) {
+  let pid;
+  try { pid = Number(fs.readFileSync(path.join(dir, 'server.lock'), 'utf8').trim()); } catch { return null; }
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  try { process.kill(pid, 0); return pid; } catch (e) { return e.code === 'EPERM' ? pid : null; }
+}
+
+/**
+ * Один процесс на папку данных: <data>/server.lock создаётся с O_EXCL и хранит pid. Файл от умершего процесса
+ * (pid не жив) убирается и занимается заново; живой — ошибка. Возвращает release().
+ */
+export function lockDataDir(dir) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = path.join(dir, 'server.lock');
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let fd;
+    try { fd = fs.openSync(file, 'wx', 0o600); } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      const pid = lockHolder(dir);
+      if (pid) throw new Error(`папка данных ${dir} уже занята процессом ${pid} (сервер уже запущен?)`);
+      fs.rmSync(file, { force: true }); // остался от упавшего процесса
+      continue;
+    }
+    fs.writeSync(fd, `${process.pid}\n`);
+    fs.closeSync(fd);
+    let held = true;
+    const release = () => {
+      if (!held) return;
+      held = false;
+      process.off('exit', release);
+      try { if (fs.readFileSync(file, 'utf8').trim() === String(process.pid)) fs.rmSync(file, { force: true }); } catch { /* уже нет */ }
+    };
+    process.on('exit', release);
+    return release;
+  }
+  throw new Error('не удалось занять ' + file);
+}
+
+/** Отвечает ли кто-то на сокете (второй сервер на той же папке). */
+function socketAnswers(file) {
+  return new Promise((resolve) => {
+    const c = net.connect(file);
+    const done = (v) => { c.destroy(); resolve(v); };
+    c.setTimeout(1000, () => done(false));
+    c.on('connect', () => done(true));
+    c.on('error', () => done(false));
+  });
+}
+
 /**
  * Сокет команд для tools/devices.js: <data>/admin.sock. Папка данных — права 700, сокет — 600: войти может только
- * пользователь службы (и root). Одна строка JSON в каждую сторону.
+ * пользователь службы (и root). Одна строка JSON в каждую сторону. Если на старом сокете кто-то отвечает,
+ * это второй работающий сервер: не запускаемся (ошибка), а не отнимаем у него сокет.
  */
-export function listenAdmin(app, dataDir) {
+export async function listenAdmin(app, dataDir) {
   const file = path.join(dataDir, 'admin.sock');
+  if (await socketAnswers(file)) throw new Error(`на ${file} уже отвечает другой сервер`);
   fs.rmSync(file, { force: true }); // остался от прошлого запуска
   const server = net.createServer((sock) => {
     let buf = '';
@@ -1065,18 +1132,34 @@ export function listenAdmin(app, dataDir) {
     sock.on('error', () => {});
   });
   const old = process.umask(0o177);
-  try { server.listen(file); } finally { process.umask(old); }
-  server.on('listening', () => { try { fs.chmodSync(file, 0o600); } catch { /* сокет уже закрыт */ } });
+  try {
+    await new Promise((resolve, reject) => { server.once('error', reject); server.listen(file, resolve); });
+  } finally { process.umask(old); }
+  fs.chmodSync(file, 0o600);
   server.on('error', (e) => console.error('pc-bridge: admin.sock: ' + e.message));
   server.unref();
   app.adminServer = server;
   return server;
 }
 
+/**
+ * Занять папку данных (server.lock), создать app, запустить таймеры и сокет команд. Ошибка — папка свободна снова.
+ * Остальные параметры — как у createApp.
+ */
+export async function openApp({ dataDir = './data', ...opts } = {}) {
+  const dir = path.resolve(dataDir);
+  const release = lockDataDir(dir);
+  try {
+    const app = createApp({ dataDir: dir, ...opts });
+    app.releaseLock = release;
+    app.startTimers();
+    await listenAdmin(app, dir);
+    return app;
+  } catch (e) { release(); throw e; }
+}
+
 /** Создать app и запустить один сервер (HTTP или, с tls, HTTPS) и сокет команд. Остальные параметры — как у createApp. */
-export function startServer({ port = 8790, host = '0.0.0.0', dataDir = './data', tls = null, ...opts } = {}) {
-  const app = createApp({ dataDir, ...opts });
-  app.startTimers();
-  listenAdmin(app, app.store.dir);
-  return listen(app, { port, host, tls });
+export async function startServer({ port = 8790, host = '0.0.0.0', dataDir = './data', tls = null, ...opts } = {}) {
+  const app = await openApp({ dataDir, ...opts });
+  try { return await listen(app, { port, host, tls }); } catch (e) { app.stop(); app.adminServer?.close(); app.releaseLock(); throw e; }
 }

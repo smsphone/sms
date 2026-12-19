@@ -69,9 +69,12 @@ object PcLink {
     /** true — init досчитал состояние (refresh): до этого report() не знает, подключено ли и что отправлять. */
     @Volatile private var ready = false
 
-    /** Время для X-Phonepc-Auth: строго растёт, даже если два запроса попали в одну миллисекунду (сервер помнит ts.mac). */
+    /**
+     * Время для X-Phonepc-Auth: растёт, даже если два запроса попали в одну миллисекунду (сервер помнит ts.mac).
+     * Часы перевели назад больше чем на секунду — берём их как есть, а не уводим подпись в будущее (409 clock).
+     */
     private val lastAuthTs = java.util.concurrent.atomic.AtomicLong()
-    private fun authTs(): Long = lastAuthTs.updateAndGet { maxOf(it + 1, System.currentTimeMillis()) }
+    private fun authTs(): Long = lastAuthTs.updateAndGet { p -> val n = System.currentTimeMillis(); if (n > p || p - n > 1000) n else p + 1 }
 
     private val _state = MutableStateFlow(PcState())
     val state: StateFlow<PcState> = _state
