@@ -101,7 +101,7 @@ private fun SpamCard(item: Item, onOpen: (Long, String) -> Unit) {
                 }
             }
             Spacer(Modifier.padding(top = 8.dp))
-            Text(item.msg.body, maxLines = if (expanded) Int.MAX_VALUE else 4, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+            Text(item.msg.preview, maxLines = if (expanded) Int.MAX_VALUE else 4, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
             val why = when {
                 item.verdict.userSet -> "Скрыто вами"
                 item.verdict.reasons.isNotEmpty() -> "Признаки рекламы: " + item.verdict.reasons.take(5).joinToString()

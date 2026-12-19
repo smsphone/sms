@@ -105,6 +105,18 @@
             </intent-filter>
         </service>
 
+        <!-- MMS: результат загрузки (только свой неизменяемый PendingIntent) и автоматический повтор загрузки. -->
+        <receiver android:name=".receive.MmsDownloadedReceiver" android:exported="false" />
+        <service android:name=".receive.MmsRetryJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
+        <!-- Файл для загружаемого MMS. Не экспортирован: право записи на один файл системная служба MMS получает
+             только через downloadMultimediaMessage (grantUriPermissions), других путей у провайдера нет. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.mmsfiles"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/mms_files" />
+        </provider>
         <receiver android:name=".receive.SmsStatusReceiver" android:exported="false" />
         <receiver android:name=".receive.NotificationActionReceiver" android:exported="false" />
         <!-- «Компьютер»: «Телефон» сообщает сюда входящие и пропущенные звонки (только та же подпись). -->
