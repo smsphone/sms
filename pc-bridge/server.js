@@ -46,7 +46,7 @@ const httpsUrl = tls ? (req) => {
   return /^[A-Za-z0-9.\-[\]:]+$/.test(name) ? `https://${name}:${tlsPort}/` : null;
 } : null;
 
-// openApp занимает папку данных (server.lock): второй сервер на той же папке не запустится.
+// openApp занимает папку данных (admin.sock): второй сервер на той же папке не запустится.
 let app;
 try { app = await openApp({ dataDir, allowedHosts, browserHttp, trustProxy, httpsUrl, setupFrom }); } catch (e) { fail(e.message); }
 const servers = [await listen(app, { port, host })];

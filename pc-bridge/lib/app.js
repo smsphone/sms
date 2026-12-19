@@ -1047,7 +1047,7 @@ export function listen(app, { port = 8790, host = '0.0.0.0', tls = null } = {}) 
   server.headersTimeout = 20000;
   server.requestTimeout = 30000;
   const origClose = server.close.bind(server);
-  server.close = (cb) => { app.stop(); app.adminServer?.close(); app.releaseLock?.(); server.closeAllConnections?.(); return origClose(cb); };
+  server.close = (cb) => { app.stop(); app.adminServer?.close(); server.closeAllConnections?.(); return origClose(cb); };
   return new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, host, () => {
@@ -1057,46 +1057,7 @@ export function listen(app, { port = 8790, host = '0.0.0.0', tls = null } = {}) 
   });
 }
 
-/** pid процесса, держащего <data>/server.lock, если он жив; иначе null. */
-export function lockHolder(dir) {
-  let pid;
-  try { pid = Number(fs.readFileSync(path.join(dir, 'server.lock'), 'utf8').trim()); } catch { return null; }
-  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
-  try { process.kill(pid, 0); return pid; } catch (e) { return e.code === 'EPERM' ? pid : null; }
-}
-
-/**
- * Один процесс на папку данных: <data>/server.lock создаётся с O_EXCL и хранит pid. Файл от умершего процесса
- * (pid не жив) убирается и занимается заново; живой — ошибка. Возвращает release().
- */
-export function lockDataDir(dir) {
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const file = path.join(dir, 'server.lock');
-  for (let attempt = 0; attempt < 2; attempt++) {
-    let fd;
-    try { fd = fs.openSync(file, 'wx', 0o600); } catch (e) {
-      if (e.code !== 'EEXIST') throw e;
-      const pid = lockHolder(dir);
-      if (pid) throw new Error(`папка данных ${dir} уже занята процессом ${pid} (сервер уже запущен?)`);
-      fs.rmSync(file, { force: true }); // остался от упавшего процесса
-      continue;
-    }
-    fs.writeSync(fd, `${process.pid}\n`);
-    fs.closeSync(fd);
-    let held = true;
-    const release = () => {
-      if (!held) return;
-      held = false;
-      process.off('exit', release);
-      try { if (fs.readFileSync(file, 'utf8').trim() === String(process.pid)) fs.rmSync(file, { force: true }); } catch { /* уже нет */ }
-    };
-    process.on('exit', release);
-    return release;
-  }
-  throw new Error('не удалось занять ' + file);
-}
-
-/** Отвечает ли кто-то на сокете (второй сервер на той же папке). */
+/** Отвечает ли кто-то на сокете (другой процесс pc-bridge на той же папке). */
 function socketAnswers(file) {
   return new Promise((resolve) => {
     const c = net.connect(file);
@@ -1107,16 +1068,66 @@ function socketAnswers(file) {
   });
 }
 
+function listenOn(server, file) {
+  return new Promise((resolve, reject) => {
+    const old = process.umask(0o177); // сокет сразу 600
+    server.once('error', reject);
+    server.listen(file, () => { server.off('error', reject); resolve(); });
+    process.umask(old);
+  });
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 /**
- * Сокет команд для tools/devices.js: <data>/admin.sock. Папка данных — права 700, сокет — 600: войти может только
- * пользователь службы (и root). Одна строка JSON в каждую сторону. Если на старом сокете кто-то отвечает,
- * это второй работающий сервер: не запускаемся (ошибка), а не отнимаем у него сокет.
+ * Занять <data>/admin.sock — он же замок папки данных: пока сокет слушает живой процесс (сервер или tools/devices.js
+ * без сервера), второй не запустится и файлы не тронет. bind атомарен: из двух одновременных побеждает один.
+ * EADDRINUSE: если на сокете отвечают — папка занята (ошибка); если нет (процесс убит, файл остался) — файл
+ * старый: убираем его и занимаем заново. Уборку старого файла делает только один процесс за раз
+ * (<data>/admin.sock.takeover — атомарный mkdir), иначе второй мог бы удалить уже свежий сокет первого.
  */
-export async function listenAdmin(app, dataDir) {
-  const file = path.join(dataDir, 'admin.sock');
-  if (await socketAnswers(file)) throw new Error(`на ${file} уже отвечает другой сервер`);
-  fs.rmSync(file, { force: true }); // остался от прошлого запуска
-  const server = net.createServer((sock) => {
+export async function claimAdminSocket(dir, onConnection) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = path.join(dir, 'admin.sock');
+  const takeover = file + '.takeover';
+  const busy = () => new Error(`папка данных ${dir} занята: на ${file} отвечает другой процесс pc-bridge (сервер уже запущен?)`);
+  // Хозяин метки держит её не дольше одной проверки сокета (1 с); метка старше 3 с — от процесса, умершего посреди
+  // уборки. Ждём до 15 с, чтобы такая метка успела устареть, а не падаем сразу.
+  const deadline = Date.now() + 15000;
+  while (Date.now() < deadline) {
+    const server = net.createServer(onConnection);
+    try {
+      await listenOn(server, file);
+      fs.chmodSync(file, 0o600);
+      return server;
+    } catch (e) {
+      if (e.code !== 'EADDRINUSE') throw e;
+    }
+    if (await socketAnswers(file)) throw busy();
+    try { fs.mkdirSync(takeover, { mode: 0o700 }); } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      // Старый файл уже убирает другой процесс; его метка старше 3 с — он умер посреди уборки.
+      try { if (Date.now() - fs.statSync(takeover).mtimeMs > 3000) fs.rmSync(takeover, { recursive: true, force: true }); } catch { /* уже убрана */ }
+      await sleep(20 + Math.random() * 30);
+      continue;
+    }
+    try {
+      if (await socketAnswers(file)) throw busy(); // пока ждали — занял другой
+      fs.rmSync(file, { force: true });
+      const fresh = net.createServer(onConnection);
+      try {
+        await listenOn(fresh, file);
+        fs.chmodSync(file, 0o600);
+        return fresh;
+      } catch (e) { if (e.code !== 'EADDRINUSE') throw e; }
+    } finally { fs.rmSync(takeover, { recursive: true, force: true }); }
+  }
+  throw new Error('не удалось занять ' + file);
+}
+
+/** Обработчик сокета команд: одна строка JSON в каждую сторону; handle(msg) → ответ. */
+export function adminConnection(handle) {
+  return (sock) => {
     let buf = '';
     sock.setEncoding('utf8');
     sock.setTimeout(5000, () => sock.destroy());
@@ -1126,40 +1137,33 @@ export async function listenAdmin(app, dataDir) {
       const i = buf.indexOf('\n');
       if (i < 0) return;
       let out;
-      try { out = app.admin(JSON.parse(buf.slice(0, i))); } catch { out = { ok: false, error: 'bad_request' }; }
+      try { out = handle(JSON.parse(buf.slice(0, i))); } catch { out = { ok: false, error: 'bad_request' }; }
       sock.end(JSON.stringify(out) + '\n');
     });
     sock.on('error', () => {});
-  });
-  const old = process.umask(0o177);
-  try {
-    await new Promise((resolve, reject) => { server.once('error', reject); server.listen(file, resolve); });
-  } finally { process.umask(old); }
-  fs.chmodSync(file, 0o600);
-  server.on('error', (e) => console.error('pc-bridge: admin.sock: ' + e.message));
-  server.unref();
-  app.adminServer = server;
-  return server;
+  };
 }
 
 /**
- * Занять папку данных (server.lock), создать app, запустить таймеры и сокет команд. Ошибка — папка свободна снова.
- * Остальные параметры — как у createApp.
+ * Занять папку данных (admin.sock — сокет команд tools/devices.js и замок), создать app и запустить таймеры.
+ * Папка занята другим процессом — ошибка, файлы не тронуты. Остальные параметры — как у createApp.
  */
 export async function openApp({ dataDir = './data', ...opts } = {}) {
   const dir = path.resolve(dataDir);
-  const release = lockDataDir(dir);
+  let app = null;
+  const admin = await claimAdminSocket(dir, adminConnection((msg) => (app ? app.admin(msg) : { ok: false, error: 'starting' })));
+  admin.on('error', (e) => console.error('pc-bridge: admin.sock: ' + e.message));
+  admin.unref();
   try {
-    const app = createApp({ dataDir: dir, ...opts });
-    app.releaseLock = release;
-    app.startTimers();
-    await listenAdmin(app, dir);
-    return app;
-  } catch (e) { release(); throw e; }
+    app = createApp({ dataDir: dir, ...opts });
+  } catch (e) { admin.close(); throw e; }
+  app.adminServer = admin;
+  app.startTimers();
+  return app;
 }
 
 /** Создать app и запустить один сервер (HTTP или, с tls, HTTPS) и сокет команд. Остальные параметры — как у createApp. */
 export async function startServer({ port = 8790, host = '0.0.0.0', dataDir = './data', tls = null, ...opts } = {}) {
   const app = await openApp({ dataDir, ...opts });
-  try { return await listen(app, { port, host, tls }); } catch (e) { app.stop(); app.adminServer?.close(); app.releaseLock(); throw e; }
+  try { return await listen(app, { port, host, tls }); } catch (e) { app.stop(); app.adminServer?.close(); throw e; }
 }

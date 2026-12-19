@@ -497,7 +497,8 @@ class Feed {
     if (ev.kind === 'call') this.ring = { ev, until: Date.now() + RING_MS };
     this.render();
     if (document.hidden) { unread++; updateTitle(); }
-    if (ev.tag !== 'spam') {
+    // События самого сервера (смена владельца) — только в ленте: без звука и уведомления.
+    if (ev.tag !== 'spam' && ev.kind !== 'server') {
       beep(ev.kind === 'call' ? 3 : 1);
       this.notify(ev);
     }

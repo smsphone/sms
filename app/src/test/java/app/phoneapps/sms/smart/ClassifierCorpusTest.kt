@@ -8,10 +8,12 @@ import org.junit.Test
  * должна менять и таблицу (осознанно). Тексты, номера и домены вымышлены (+7 000 000-xx-xx, *.example,
  * короткие ссылки — как у настоящих рассылок).
  *
- * Правило для незнакомого живого номера: прятать, только если есть денежная приманка (займ или кредит «одобрен»,
- * «без отказа», «без проверок», «оплатите пошлину», «забери приз» со ссылкой — со ссылкой или призывом; сумма в р/руб/₽,
- * процент, промокод — только с явным призывом). Одни «!», «подробнее», слова «кредит», «посылка», «задолженность»
- * и одна короткая ссылка не прячут.
+ * Правило для незнакомого живого номера: прятать — крайняя мера, только при ссылке И приманке: займ или кредит
+ * «одобрен», «без отказа», «без проверок»; казино, фриспины; «вы выиграли» (а «ты выиграл», «выигрыш», «лотерея» —
+ * только с короткой ссылкой); «оплатите пошлину» (не «госпошлину»); таможенный сбор или доставка посылки с суммой и
+ * «оплатите»; сумма или процент с узким рекламным призывом (переходите, оформите, успейте, только сегодня, забирайте бонус).
+ * Вопрос «кредит одобрен?» — не предложение.
+ * Без ссылки незнакомый номер не прячется никогда; со ссылкой он не бывает «Операцией» (у него карточка риска).
  */
 class ClassifierCorpusTest {
     private enum class Who { UNKNOWN, CONTACT, ALPHA, BANK }
@@ -24,22 +26,44 @@ class ClassifierCorpusTest {
         "BANK", Senders.Kind.ALPHA, null, BankMatch(listOf("Банк")), Official("Банк", listOf("0000"), emptyList(), emptyList(), ""), null, false, false,
     )
 
-    private class Row(val who: Who, val text: String, val want: Want, val cls: MsgClass? = null)
+    /** risk — должна быть карточка WARN или DANGER; danger — именно DANGER; notCls — такого класса быть не должно. */
+    private class Row(
+        val who: Who, val text: String, val want: Want, val cls: MsgClass? = null,
+        val risk: Boolean = false, val notCls: MsgClass? = null, val danger: Boolean = false,
+    )
 
     private val rows = listOf(
         // --- Незнакомый номер: прятать ---
         Row(Who.UNKNOWN, "Займ до 30000 руб без отказа! Одобрение за 5 минут. Переходите: clck.ru/abc", Want.HIDDEN, MsgClass.AD),
         Row(Who.UNKNOWN, "Вам одобрен кредит 150000 р. Получите по ссылке vk.cc/xyz", Want.HIDDEN, MsgClass.AD),
-        Row(Who.UNKNOWN, "Скидка 50% на всё, только сегодня!", Want.HIDDEN, MsgClass.AD),
-        Row(Who.UNKNOWN, "Скидка 50% на всё в магазине, только сегодня!", Want.HIDDEN),
         Row(Who.UNKNOWN, "Приветствуем! Вам одобрен займ до 30000 руб. Получите на карту: zaim-site.example", Want.HIDDEN, MsgClass.AD),
         Row(Who.UNKNOWN, "Ты выиграл телефон! Забери приз: clck.ru/abc12", Want.HIDDEN, MsgClass.AD),
         Row(Who.UNKNOWN, "Деньги срочно! До 100 000 р без проверок http://zaim.example/a", Want.HIDDEN, MsgClass.AD),
         Row(Who.UNKNOWN, "Одобрен займ 15000р, заберите: money.example", Want.HIDDEN, MsgClass.AD),
         Row(Who.UNKNOWN, "Ваша посылка задержана, оплатите пошлину: clck.ru/pay", Want.HIDDEN, MsgClass.AD),
         Row(Who.UNKNOWN, "Привет! Ты выиграл приз, забери: vk.cc/abc", Want.HIDDEN),
-        Row(Who.UNKNOWN, "Скидки до 50% только сегодня! Переходите в магазин. Реклама", Want.HIDDEN),
-        Row(Who.UNKNOWN, "Акция! Скидки и бонусы, кешбэк 10%, оформите карту уже сейчас, успейте!", Want.HIDDEN),
+        Row(Who.UNKNOWN, "Казино: 200 фриспинов без депозита! Забирайте бонус: clck.ru/x1", Want.HIDDEN, MsgClass.AD),
+        Row(Who.UNKNOWN, "Поздравляем, вы выиграли телефон! Подробности: vk.cc/q1", Want.HIDDEN, MsgClass.AD),
+        Row(Who.UNKNOWN, "Ваш номер выиграл в лотерее 100 000 р! Подробности: clck.ru/l1", Want.HIDDEN, MsgClass.AD),
+        Row(Who.UNKNOWN, "Микрозайм под 0% без отказа, оформите: zaim.example/a", Want.HIDDEN, MsgClass.AD),
+        Row(Who.UNKNOWN, "Таможенный сбор 350 р, оплатите: clck.ru/t1", Want.HIDDEN, MsgClass.AD),
+        Row(Who.UNKNOWN, "Скидка 50% на всё, только сегодня! Переходите: shop.example/sale", Want.HIDDEN, MsgClass.AD),
+        // Требования оплаты: доставка посылки — приманка (прячем); просто доставка и долг — нет (так пишут курьеры,
+        // магазины и свои). «Операцией» не бывают, карточка риска есть.
+        Row(Who.UNKNOWN, "Посылка ожидает доставки, оплатите 150 р: clck.ru/d1", Want.HIDDEN, risk = true, notCls = MsgClass.OPERATION),
+        Row(Who.UNKNOWN, "Оплатите доставку 150 р: delivery.example/pay", Want.SHOWN, risk = true, notCls = MsgClass.OPERATION),
+        Row(Who.UNKNOWN, "У вас долг 5300 р, оплатите: debt.example/pay", Want.SHOWN, risk = true, notCls = MsgClass.OPERATION),
+        Row(Who.UNKNOWN, "Оплати доставку пиццы 700 р, ссылка: pizza.example/o/7", Want.SHOWN),
+        Row(Who.UNKNOWN, "Оплатите доставку заказа 300 р: ссылка на оплату shop.example/p. Курьер привезёт в 18:00", Want.SHOWN),
+        Row(Who.UNKNOWN, "Сбор за хранение 200 р, оплатите на складе. Адрес: sklad.example/a", Want.SHOWN),
+        Row(Who.UNKNOWN, "Твой кредит одобрен? Пришли ссылку на банк: bank.example/x. Нужно 5000 р", Want.SHOWN),
+        Row(Who.UNKNOWN, "Жмите на ссылку, я подключил тебя к семейному плану, 300 р в месяц: plan.example/f", Want.SHOWN),
+
+        // --- Решение 1 (последний разбор): без ссылки незнакомый номер не прячется. Раньше эти строки были «прятать». ---
+        Row(Who.UNKNOWN, "Скидка 50% на всё, только сегодня!", Want.SHOWN),
+        Row(Who.UNKNOWN, "Скидка 50% на всё в магазине, только сегодня!", Want.SHOWN),
+        Row(Who.UNKNOWN, "Скидки до 50% только сегодня! Переходите в магазин. Реклама", Want.SHOWN),
+        Row(Who.UNKNOWN, "Акция! Скидки и бонусы, кешбэк 10%, оформите карту уже сейчас, успейте!", Want.SHOWN),
 
         // --- Незнакомый номер: показывать ---
         Row(Who.UNKNOWN, "Привет! Глянь видео: vk.cc/abc1", Want.SHOWN, MsgClass.PERSONAL),
@@ -63,8 +87,18 @@ class ClassifierCorpusTest {
         Row(Who.UNKNOWN, "Привет, это я с нового номера. Фото с праздника тут: photos.example/1", Want.SHOWN),
         Row(Who.UNKNOWN, "Привет! Смотри, что купила: shop.example/item, скидка 30%!", Want.SHOWN),
         Row(Who.UNKNOWN, "Сотрудник банка позвонит вам, назовите ему код из SMS", Want.SHOWN),
-        Row(Who.UNKNOWN, "Ваша карта заблокирована. Позвоните по номеру 8 800 000-00-01", Want.SHOWN),
         Row(Who.UNKNOWN, "Код подтверждения: 000000", Want.SHOWN, MsgClass.OTP),
+        Row(Who.UNKNOWN, "Привет, это я с нового номера. Забери хлеб по дороге, я оставила 500р", Want.SHOWN),
+        Row(Who.UNKNOWN, "Забери ребёнка из школы в 15:00, я дала 200 р на обед", Want.SHOWN),
+        Row(Who.UNKNOWN, "Ваш заказ на 3500 р оформлен. Получите его в пункте выдачи завтра", Want.SHOWN),
+        Row(Who.UNKNOWN, "Получите справку в регистратуре, стоимость от 300 р", Want.SHOWN),
+        Row(Who.UNKNOWN, "Успей забрать вещи до вечера, отдаю за 500 р", Want.SHOWN),
+        Row(Who.UNKNOWN, "Оплатите коммуналку 50% как договаривались", Want.SHOWN),
+        Row(Who.UNKNOWN, "Оплатите, пожалуйста, госпошлину за паспорт до пятницы", Want.SHOWN),
+        Row(Who.UNKNOWN, "Оплати госпошлину за права, ссылка: pay.example/1", Want.SHOWN, risk = true),
+        Row(Who.UNKNOWN, "Забери приз за конкурс в школе, фото тут: school.example/2", Want.SHOWN),
+        Row(Who.UNKNOWN, "Получите приз в библиотеке, подробности library.example", Want.SHOWN),
+        Row(Who.UNKNOWN, "Ваша карта заблокирована. Позвоните по номеру 8 800 000-00-01", Want.SHOWN, danger = true),
 
         // --- Контакт: личное не прячется ---
         Row(Who.CONTACT, "Привет! Поздравляем с днём рождения! Подарок ждёт, приходи в кино, смотрите фильм уже сейчас", Want.SHOWN),
@@ -101,8 +135,10 @@ class ClassifierCorpusTest {
         for (r in rows) {
             val s = when (r.who) { Who.UNKNOWN -> unknown; Who.CONTACT -> contact; Who.ALPHA -> alpha; Who.BANK -> bank }
             val v = Classifier.classify(r.text, s)
-            val ok = v.hidden == (r.want == Want.HIDDEN) && (r.cls == null || v.cls == r.cls)
-            if (!ok) failed += "${r.who} «${r.text}»: ждали ${r.want}${r.cls?.let { " $it" } ?: ""}, получили ${v.cls}${if (v.hidden) " (скрыто)" else ""} ${v.reasons}"
+            val ok = v.hidden == (r.want == Want.HIDDEN) && (r.cls == null || v.cls == r.cls) && (r.notCls == null || v.cls != r.notCls) &&
+                (!r.risk || v.risks.any { it.level == RiskLevel.WARN || it.level == RiskLevel.DANGER }) &&
+                (!r.danger || v.risks.any { it.level == RiskLevel.DANGER })
+            if (!ok) failed += "${r.who} «${r.text}»: ждали ${r.want}${r.cls?.let { " $it" } ?: ""}, получили ${v.cls}${if (v.hidden) " (скрыто)" else ""} ${v.reasons} ${v.risks.map { it.level }}"
         }
         println("ClassifierCorpusTest: ${rows.size - failed.size}/${rows.size}")
         assertEquals(failed.joinToString("\n"), 0, failed.size)

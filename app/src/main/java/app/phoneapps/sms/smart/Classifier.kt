@@ -83,21 +83,31 @@ object Classifier {
     private val giftBalance = rx("у вас есть\\s+\\d[\\d\\s]*\\s?(₽|руб|бонус|балл)")
     private val percent = Regex("\\d\\s?%")
     /*
-     * Незнакомый живой номер (+7 9xx…): прячем, только если есть денежная приманка И способ ею воспользоваться.
-     * Одни «!», «подробнее», «ждём вас», слова «кредит» или «посылка» и одна короткая ссылка не прячут: так пишут
-     * знакомые с нового номера, школа, мастер, курьер. Сводный список примеров — ClassifierCorpusTest.
+     * Незнакомый живой номер (+7 9xx…): прятать — крайняя мера. Ошибочно спрятанное личное SMS хуже показанного спама
+     * (у того всё равно есть карточка риска). Прячем, только если есть ссылка И приманка (см. phoneOffer).
+     * Сводный список примеров — ClassifierCorpusTest.
      */
-    /** Приманка займа или кредита: «одобрен займ», «кредит … одобрен», «без отказа», «без проверок». */
-    private val loanOffer = rx("(одобрен\\S*[^.!?\\n]{0,25}${NL}(микро)?(займ|заем|заём|кредит)|${NL}(микро)?(займ|заем|заём|кредит)\\S*[^.!?\\n]{0,25}одобрен|${NL}без (отказа|проверок)${NR})")
-    /** «Оплатите пошлину» — посылка «задержана на таможне». */
-    private val dutyOffer = rx("(оплат\\S*[^.!?\\n]{0,20}пошлин|пошлин\\S*[^.!?\\n]{0,20}оплат)")
-    /** «Забери приз», «приз, забери» — приманка, только если рядом ссылка. */
-    private val prizeClaim = rx("((забери|заберите|получи|получите|забрать|получить)\\S*[^.!?\\n]{0,15}${NL}приз|${NL}приз\\S*[^.!?\\n]{0,15}(забери|заберите|получи|получите|забрать|получить))")
+    /** Займ или кредит «одобрен», «без отказа», «без проверок». Вопрос («Твой кредит одобрен?») — не предложение. */
+    private val loanOffer = rx("(одобрен\\S*[^.!?\\n]{0,25}${NL}(микро)?(займ|заем|заём|кредит)(?!\\S*\\s*\\?)|${NL}(микро)?(займ|заем|заём|кредит)\\S*[^.!?\\n]{0,25}одобрен(?!\\S*\\s*\\?)|${NL}без (отказа|проверок)${NR})")
+    /** Казино и «фриспины». */
+    private val casino = rx("(${NL}казино|фриспин|free\\s?spin|без депозита)")
+    /** «Вы выиграли …» (на «вы»). */
+    private val wonFormal = rx("${NL}вы\\s+выиграли${NR}")
+    /** «Ты выиграл», «выигрыш», «лотерея»: так пишут и знакомые, поэтому — только с короткой ссылкой. */
+    private val wonInformal = rx("(${NL}ты\\s+выиграл[аи]?${NR}|${NL}выигрыш|${NL}лотере)")
+    /** Требование таможенной пошлины («госпошлина» — не она): оплатить по ссылке. */
+    private val dutyOffer = rx("(${NL}оплат\\S*[^.!?\\n]{0,20}${NL}пошлин|${NL}пошлин\\S*[^.!?\\n]{0,20}${NL}оплат)")
     /**
-     * Явный призыв: перейти, получить, оформить, оплатить, успеть. «Подробнее», «смотри», «ждём вас» — не призыв.
-     * «Забери» сюда входит, но без приманки ничего не прячет («Посылка на почте, забери до пятницы»).
+     * Таможенный сбор или доставка/хранение посылки, которые просят оплатить (с суммой — см. phoneOffer). Просто
+     * «оплатите доставку» — не приманка: так пишут курьеры, магазины и свои («Оплати доставку пиццы…»).
      */
-    private val cta = rx("${NL}(переходите|перейдите|переходи|получите|получи|заберите|забери|оформите|оформи|успейте|успей|закажите|покупайте|жмите|нажмите|оплатите|активируйте|подайте заявку|только сегодня)${NR}")
+    private val feeDemand = rx("${NL}оплат")
+    private val feeWord = rx("(${NL}таможенн\\S*\\s+сбор|${NL}(посылк|отправлени)[^\\n]{0,60}${NL}(доставк|хранени)|${NL}(доставк|хранени)[^\\n]{0,60}${NL}(посылк|отправлени))")
+    /**
+     * Узкий рекламный призыв: только вместе с суммой или процентом и ссылкой. «Забери», «получите», «оплатите», «успей»,
+     * «жмите» сюда не входят: так пишут и свои («Забери ребёнка…», «Жмите на ссылку, я подключил…»).
+     */
+    private val cta = rx("(${NL}(переходите|перейдите|активируйте|оформите|успейте)${NR}|${NL}только сегодня${NR}|${NL}забирайте\\s+бонус)")
 
     // --- Риски ---
     private val linkRx = rx("(https?://[^\\s]+|www\\.[^\\s]+|(?<![@\\w.])[a-z0-9][a-z0-9.-]{0,60}\\.(ru|рф|su|com|net|org|info|online|site|xyz|top|me|io|app|pro|club|link|ly|cc|shop|store|website|space|biz|live|click|example)(/[^\\s]*)?)")
@@ -131,20 +141,18 @@ object Classifier {
         // Незнакомый живой номер: свой порог (см. phoneOffer ниже), очки рекламы для него не считаются.
         val stranger = sender.kind == Senders.Kind.PHONE && sender.contactName == null
         var phoneOffer = false
+        var strangerLink = false
         if (stranger) {
-            val link = linkRx.containsMatchIn(t)
-            val call = cta.containsMatchIn(t)
-            // Приманка займа, пошлины или приза работает и со ссылкой, и с призывом; сумма, процент или промокод —
-            // только с явным призывом: «Скидка 10% на следующий вызов, подробнее: master.example» от мастера не реклама.
-            val lureOffer = loanOffer.containsMatchIn(t) || dutyOffer.containsMatchIn(t) || (link && prizeClaim.containsMatchIn(t))
-            val moneyOffer = money.containsMatchIn(t) || percent.containsMatchIn(t) || t.contains("без %") ||
-                discount.containsMatchIn(t) || promoCode.containsMatchIn(t) || giftBalance.containsMatchIn(t)
-            phoneOffer = (lureOffer && (link || call)) || (moneyOffer && call)
-            if (phoneOffer) {
-                if (lureOffer) reasons += "займ, пошлина или приз"
-                if (link) reasons += "ссылка"
-                if (call) reasons += "призыв"
-            }
+            val hosts = linkRx.findAll(t).map { host(it.value) }.toList()
+            strangerLink = hosts.isNotEmpty()
+            val shortLink = hosts.any { h -> h in shorteners || h.split('.').takeLast(2).joinToString(".") in shorteners }
+            val sum = money.containsMatchIn(t) || percent.containsMatchIn(t) || t.contains("без %")
+            val lure = loanOffer.containsMatchIn(t) || casino.containsMatchIn(t) || wonFormal.containsMatchIn(t) ||
+                (shortLink && wonInformal.containsMatchIn(t)) || dutyOffer.containsMatchIn(t) ||
+                (sum && feeDemand.containsMatchIn(t) && feeWord.containsMatchIn(t)) ||
+                ((sum || promoCode.containsMatchIn(t)) && cta.containsMatchIn(t))
+            phoneOffer = strangerLink && lure
+            if (phoneOffer) { reasons += "приманка"; reasons += "ссылка" }
         }
 
         val amount = hasOperationAmount(t)
@@ -153,10 +161,10 @@ object Classifier {
         val isSec = security.containsMatchIn(t)
 
         // Порог скрытия зависит от отправителя. Рекламу по закону помечают «Реклама»/erid (сильный признак).
-        // Контакт: только с сильным признаком. Незнакомый живой номер — только денежная приманка со ссылкой или призывом.
+        // Контакт: только с сильным признаком. Незнакомый живой номер — только ссылка вместе с приманкой.
         val adEnough = when {
             sender.contactName != null -> strong && ad >= 4
-            // Незнакомый номер: денежная приманка и ссылка или призыв (см. выше).
+            // Незнакомый номер: ссылка и приманка (см. выше).
             stranger -> phoneOffer
             else -> ad >= 2
         }
@@ -169,7 +177,8 @@ object Classifier {
             code != null -> MsgClass.OTP
             trusted && opEvidence -> MsgClass.OPERATION
             trusted && isSec && !strong -> MsgClass.SECURITY
-            isOp && !(strong && ad >= 4) && !(ad >= 4 && !primary) -> MsgClass.OPERATION
+            // Незнакомый номер со ссылкой — не «Операция»: «оплатите доставку 150 р: …» — приманка, а не списание.
+            isOp && !(stranger && strangerLink) && !(strong && ad >= 4) && !(ad >= 4 && !primary) -> MsgClass.OPERATION
             isSec && ad < 2 -> MsgClass.SECURITY
             adEnough -> MsgClass.AD
             sender.kind == Senders.Kind.PHONE -> MsgClass.PERSONAL

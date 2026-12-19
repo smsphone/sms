@@ -7,14 +7,14 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import https from 'node:https';
-import { execFileSync, execFile } from 'node:child_process';
+import { execFileSync, execFile, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { newKeyPair, b64u, sha256 } from '../lib/crypto.js';
 import { SETUP_IP_TRIES, ipKey } from '../lib/setup.js';
 import { SetupCode } from '../lib/setup.js';
 import { JSON_H, postTo, pairPhone, startPhone, browserLogin, tempServer, phoneHeaders, phoneClient, sseReader, quiet, CONFIRM } from './helpers.js';
-import { startServer, createApp } from '../lib/app.js';
+import { startServer, createApp, claimAdminSocket, adminConnection } from '../lib/app.js';
 
 const commit = () => b64u(sha256(newKeyPair().pub));
 
@@ -602,7 +602,7 @@ test('tools/devices.js: list, owner, remove — на остановленном 
   const serverEvents = () => fs.readFileSync(path.join(dataDir, 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((e) => e.kind === 'server');
   assert.match(serverEvents().at(-1).text, /«Телефон 2» \(назначен командой tools\/devices.js\)/, 'смена владельца — событие в ленте');
   assert.ok(!fs.existsSync(path.join(dataDir, 'setup-code')));
-  assert.ok(!fs.existsSync(path.join(dataDir, 'server.lock')), 'папка освобождена после команды');
+  assert.ok(!fs.existsSync(path.join(dataDir, 'admin.sock')), 'папка освобождена после команды');
 
   // Сервер работает: команда идёт через admin.sock (права 600), изменения видны сразу.
   srv = await startServer({ port: 0, host: '127.0.0.1', dataDir, log: quiet });
@@ -714,30 +714,66 @@ test('tools/devices.js без сервера не создаёт код наст
   assert.match((await cli(dataDir, 'list')).stdout, /телефонов нет/);
 });
 
-test('Один сервер на папку данных: server.lock, проверка admin.sock; tools/devices.js не правит папку живого сервера', async (t) => {
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pc-bridge-lock-'));
-  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
-  const lock = path.join(dataDir, 'server.lock');
+/** admin.sock, оставшийся от процесса, убитого SIGKILL: файл есть, никто не слушает. */
+function staleSocket(dir) {
+  const file = path.join(dir, 'admin.sock');
+  spawnSync(process.execPath, ['-e', `require('net').createServer().listen(${JSON.stringify(file)}, () => process.kill(process.pid, 'SIGKILL'))`]);
+  assert.ok(fs.existsSync(file), 'файл сокета остался');
+}
+const tmpDir = (t, prefix) => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  t.after(() => fs.rmSync(d, { recursive: true, force: true }));
+  return d;
+};
+
+test('Один сервер на папку данных: admin.sock — замок; второй сервер не стартует, старый файл после SIGKILL занимается', async (t) => {
+  const dataDir = tmpDir(t, 'pc-bridge-lock-');
+  const sock = path.join(dataDir, 'admin.sock');
+  staleSocket(dataDir);
   const srv = await startServer({ port: 0, host: '127.0.0.1', dataDir, log: quiet });
   t.after(() => srv.server.close());
-  assert.equal(fs.readFileSync(lock, 'utf8').trim(), String(process.pid));
-  assert.equal(fs.statSync(lock).mode & 0o777, 0o600);
-  await assert.rejects(startServer({ port: 0, host: '127.0.0.1', dataDir, log: quiet }), /уже занята процессом/);
-  // Замок потерян (удалили руками), но первый сервер жив и отвечает на admin.sock — второй всё равно не стартует.
-  fs.rmSync(lock);
-  await assert.rejects(startServer({ port: 0, host: '127.0.0.1', dataDir, log: quiet }), /уже отвечает другой сервер/);
-  assert.ok(!fs.existsSync(lock), 'неудачный старт освобождает замок');
+  assert.equal(fs.statSync(sock).mode & 0o777, 0o600);
+  assert.ok(!fs.existsSync(path.join(dataDir, 'server.lock')), 'отдельного файла-замка нет');
+  await assert.rejects(startServer({ port: 0, host: '127.0.0.1', dataDir, log: quiet }), /отвечает другой процесс pc-bridge/);
+  assert.match((await cli(dataDir, 'list')).stdout, /телефонов нет/, 'команда ушла живому серверу');
+});
 
-  // Замок держит живой процесс, а сокет молчит: tools/devices.js не лезет в папку сам.
-  const quietDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pc-bridge-lock-'));
-  t.after(() => fs.rmSync(quietDir, { recursive: true, force: true }));
-  fs.writeFileSync(path.join(quietDir, 'server.lock'), `${process.pid}\n`);
-  await assert.rejects(cli(quietDir, 'list'), /сервер работает \(pid \d+\), но не отвечает/);
-  // Замок от умершего процесса занимается заново.
-  fs.writeFileSync(path.join(quietDir, 'server.lock'), '999999999\n');
-  const srv2 = await startServer({ port: 0, host: '127.0.0.1', dataDir: quietDir, log: quiet });
-  t.after(() => srv2.server.close());
-  assert.equal(fs.readFileSync(path.join(quietDir, 'server.lock'), 'utf8').trim(), String(process.pid));
+test('Гонка за admin.sock: из двух запусков побеждает ровно один (20 раз, со старым файлом и без)', async (t) => {
+  for (let i = 0; i < 20; i++) {
+    const dir = tmpDir(t, 'pc-bridge-race-');
+    if (i % 2 === 0) staleSocket(dir);
+    const r = await Promise.allSettled([0, 1].map(() => claimAdminSocket(dir, adminConnection(() => ({ ok: true })))));
+    const won = r.filter((x) => x.status === 'fulfilled');
+    assert.equal(won.length, 1, `попытка ${i}: победителей ${won.length}`);
+    assert.match(r.find((x) => x.status === 'rejected').reason.message, /отвечает другой процесс pc-bridge/);
+    assert.ok(fs.existsSync(path.join(dir, 'admin.sock')));
+    await new Promise((res) => won[0].value.close(res));
+    assert.ok(!fs.existsSync(path.join(dir, 'admin.sock')), 'закрытие убирает сокет');
+  }
+});
+
+test('Метка .takeover от умершего посреди уборки процесса не мешает запуску', async (t) => {
+  const dir = tmpDir(t, 'pc-bridge-takeover-');
+  staleSocket(dir);
+  const mark = path.join(dir, 'admin.sock.takeover');
+  fs.mkdirSync(mark);
+  const old = new Date(Date.now() - 60000);
+  fs.utimesSync(mark, old, old);
+  const srv = await claimAdminSocket(dir, adminConnection(() => ({ ok: true })));
+  assert.ok(!fs.existsSync(mark), 'старая метка убрана');
+  await new Promise((r) => srv.close(r));
+});
+
+test('tools/devices.js не правит папку, пока её держит другой процесс; пока её правит он — сервер не стартует', async (t) => {
+  const dataDir = tmpDir(t, 'pc-bridge-lock-');
+  // Папку держит другой процесс pc-bridge (как tools/devices.js посреди правки).
+  const holder = await claimAdminSocket(dataDir, adminConnection(() => ({ ok: false, error: 'busy' })));
+  await assert.rejects(cli(dataDir, 'remove', 'x'), /правит другой запуск tools\/devices.js/);
+  assert.ok(!fs.existsSync(path.join(dataDir, 'state.json')), 'файлы не тронуты');
+  await assert.rejects(startServer({ port: 0, host: '127.0.0.1', dataDir, log: quiet }), /отвечает другой процесс pc-bridge/);
+  await new Promise((r) => holder.close(r));
+  const srv = await startServer({ port: 0, host: '127.0.0.1', dataDir, log: quiet });
+  srv.server.close();
 });
 
 test('tools/devices.js: только от владельца папки данных', async () => {
