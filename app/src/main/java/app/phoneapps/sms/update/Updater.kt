@@ -131,6 +131,7 @@ object Updater {
     /** Проверить, есть ли новая версия. */
     suspend fun check(): UpdateState = withContext(Dispatchers.IO) {
         if (!configured) return@withContext _state.value.copy(error = "В этой сборке не указан репозиторий обновлений").also { _state.value = it }
+        if (networkBlocked()) return@withContext _state.value.copy(checking = false, error = NO_NETWORK).also { _state.value = it }
         _state.value = _state.value.copy(checking = true, error = null)
         try {
             val rel = get("https://api.github.com/repos/${BuildConfig.UPDATE_REPO}/releases/latest", "application/vnd.github+json").json()
@@ -153,7 +154,20 @@ object Updater {
         }
     }
 
-    private fun net(e: Exception) = if (e.message?.contains("EPERM") == true) NO_NETWORK else when (e) {
+    /**
+     * Сеть закрыта именно этой программе. На прошивках с переключателем «Сеть» система отвечает программе, что разрешение
+     * INTERNET есть, прячет от неё все сети и не даёт открыть даже сокет. Поэтому, кроме самого разрешения, пробуем создать
+     * локальный UDP-сокет: он ничего не отправляет, а при закрытой сети сразу падает с EPERM. Без связи вообще сокет создаётся.
+     */
+    fun networkBlocked(e: Exception? = null): Boolean {
+        if (app.checkSelfPermission(Manifest.permission.INTERNET) != PackageManager.PERMISSION_GRANTED) return true
+        if (e?.message?.contains("EPERM") == true) return true
+        if (e != null && e !is java.net.UnknownHostException) return false
+        val err = runCatching { java.net.DatagramSocket().close() }.exceptionOrNull() ?: return false
+        return generateSequence(err) { it.cause }.any { it.message?.contains("EPERM") == true }
+    }
+
+    private fun net(e: Exception) = if (networkBlocked(e)) NO_NETWORK else when (e) {
         is java.net.UnknownHostException, is java.net.ConnectException, is java.net.SocketTimeoutException -> "Нет связи с GitHub"
         else -> e.message ?: e.javaClass.simpleName
     }

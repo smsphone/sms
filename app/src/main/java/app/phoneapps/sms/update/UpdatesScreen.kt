@@ -71,6 +71,9 @@ fun UpdatesScreen(onBack: () -> Unit) {
                             else -> {}
                         }
                         st.error?.let { Text(it, color = cs.error) }
+                        if (st.error == Updater.NO_NETWORK) Button(onClick = {
+                            ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + ctx.packageName)))
+                        }) { Text("Открыть настройки приложения") }
                         st.installing?.let { Text(it); LinearProgressIndicator(Modifier.fillMaxWidth()) }
                         Text("Проверено: " + ago(st.lastCheck), style = MaterialTheme.typography.bodySmall)
                     }
