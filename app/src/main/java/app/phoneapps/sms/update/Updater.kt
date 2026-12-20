@@ -82,6 +82,7 @@ object Updater {
     const val MAX_APK = 150L shl 20
     const val ACTION_STATUS = BuildConfig.APPLICATION_ID + ".UPDATE_STATUS"
     const val LABEL = "Сообщения"
+    const val DATA_BLOCKED = "«Сообщениям» закрыт доступ к интернету, хотя у телефона он есть. Нажмите «Разрешить доступ к сети» и включите мобильный интернет и Wi‑Fi (на Xiaomi — «Сетевые подключения»), а также работу в фоне"
     const val NO_NETWORK = "Нет доступа к сети: включите для «Сообщений» разрешение «Сеть» (Настройки Android → Приложения → Сообщения → Разрешения)"
 
     private lateinit var app: Context
@@ -145,9 +146,13 @@ object Updater {
         repeat(5) {
             require(u.startsWith("https://")) { "небезопасный адрес" }
             val c = URL(u).openConnection() as HttpURLConnection
-            c.connectTimeout = 10_000; c.readTimeout = 30_000; c.instanceFollowRedirects = false
+            c.connectTimeout = 20_000; c.readTimeout = 45_000; c.instanceFollowRedirects = false
             c.setRequestProperty("Accept", accept); c.setRequestProperty("User-Agent", "phoneapps-updater")
-            val code = c.responseCode
+            // Медленная мобильная сеть: одна повторная попытка при обрыве или таймауте соединения.
+            val code = try { c.responseCode } catch (e: java.io.IOException) {
+                if (e !is java.net.SocketTimeoutException && e !is java.net.ConnectException) throw e
+                c.disconnect(); Thread.sleep(2_000); return@repeat
+            }
             if (code in 300..399) {
                 u = c.getHeaderField("Location") ?: throw IllegalStateException("redirect")
                 c.disconnect(); return@repeat
@@ -217,14 +222,39 @@ object Updater {
         return generateSequence(err) { it.cause }.any { it.message?.contains("EPERM") == true }
     }
 
-    private fun net(e: Exception) = if (networkBlocked(e)) NO_NETWORK else when (e) {
-        is java.net.UnknownHostException, is java.net.ConnectException, is java.net.SocketTimeoutException -> "Нет связи с GitHub"
+    /**
+     * Android сам закрыл программе сеть: «Мобильный интернет»/«Wi‑Fi» для приложения выключены (Xiaomi, Samsung, Honor…),
+     * «Фоновый режим» или экономия трафика. Тогда сеть для неё в состоянии BLOCKED, хотя у телефона интернет есть.
+     */
+    @Suppress("DEPRECATION")
+    private fun dataBlocked(): Boolean = runCatching {
+        app.getSystemService(ConnectivityManager::class.java)?.activeNetworkInfo?.detailedState == android.net.NetworkInfo.DetailedState.BLOCKED
+    }.getOrDefault(false)
+
+    /** Ошибка из-за того, что программе закрыт интернет: её можно исправить только в настройках приложения. */
+    fun needsAccess(err: String?) = err == NO_NETWORK || err == DATA_BLOCKED
+
+    /** У телефона интернет есть: система сама проверила активную сеть (VALIDATED). */
+    private fun phoneOnline(): Boolean = runCatching {
+        val cm = app.getSystemService(ConnectivityManager::class.java) ?: return false
+        cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+    }.getOrDefault(false)
+
+    private fun net(e: Exception) = when {
+        networkBlocked(e) -> NO_NETWORK
+        dataBlocked() -> DATA_BLOCKED
+        // Телефон в сети, а программа не может даже найти адрес или соединиться — почти всегда это выключенные
+        // для неё «Мобильные данные и Wi‑Fi» (Xiaomi, Samsung, Honor…): система об этом программе не сообщает.
+        (e is java.net.UnknownHostException || e is java.net.ConnectException) && phoneOnline() -> DATA_BLOCKED
+        e is java.net.UnknownHostException || e is java.net.ConnectException || e is java.net.SocketTimeoutException ->
+            "Нет связи с GitHub (" + (if (e is java.net.UnknownHostException) "адрес не найден" else if (e is java.net.SocketTimeoutException) "нет ответа" else "соединение отклонено") + "). Проверьте интернет и попробуйте ещё раз"
         else -> e.message ?: e.javaClass.simpleName
     }
 
     /** Фоновая проверка: при включённом «автоматически» сразу ставит, иначе показывает уведомление. */
     suspend fun background() {
         val s = check()
+        if (needsAccess(s.error)) { notifyAccess(); return }
         val u = s.available ?: return
         if (s.auto && canInstall()) install(auto = true) else notifyAvailable(u)
     }
@@ -357,6 +387,25 @@ object Updater {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         notify(app, "Доступно обновление", "$LABEL ${u.versionName}", open)
     }
+
+    /** Программе закрыт интернет: сама просит открыть её настройки. Не чаще раза в 3 дня. */
+    private fun notifyAccess() {
+        val now = System.currentTimeMillis()
+        if (now - prefs.getLong("access_note", 0) < 3 * 86_400_000L) return
+        prefs.edit().putLong("access_note", now).apply()
+        val open = PendingIntent.getActivity(app, 3, accessIntent(app).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        if (app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        runCatching {
+            NotificationManagerCompat.from(app).notify(NOTE_ID + 1, NotificationCompat.Builder(app, CH)
+                .setSmallIcon(android.R.drawable.stat_sys_warning).setContentTitle("«Сообщениям» нужен доступ к интернету")
+                .setContentText("Без него не приходят обновления. Нажмите и разрешите мобильный интернет и Wi‑Fi")
+                .setStyle(NotificationCompat.BigTextStyle().bigText("Без него не приходят обновления. Нажмите, откройте «Мобильные данные и Wi‑Fi» (на Xiaomi — «Сетевые подключения») и разрешите мобильный интернет, Wi‑Fi и работу в фоне."))
+                .setAutoCancel(true).setContentIntent(open).build())
+        }
+    }
+
+    /** Страница приложения в настройках Android: там «Мобильные данные и Wi‑Fi» и разрешение «Сеть». */
+    fun accessIntent(ctx: Context) = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:" + ctx.packageName))
 
     private fun notify(ctx: Context, title: String, text: String, pi: PendingIntent?) {
         if (ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
