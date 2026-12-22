@@ -394,7 +394,7 @@ object Updater {
         if (now - prefs.getLong("access_note", 0) < 3 * 86_400_000L) return
         prefs.edit().putLong("access_note", now).apply()
         val open = PendingIntent.getActivity(app, 3, accessIntent(app).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        if (app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        if (!NotificationManagerCompat.from(app).areNotificationsEnabled()) return
         runCatching {
             NotificationManagerCompat.from(app).notify(NOTE_ID + 1, NotificationCompat.Builder(app, CH)
                 .setSmallIcon(android.R.drawable.stat_sys_warning).setContentTitle("«Сообщениям» нужен доступ к интернету")
@@ -408,7 +408,7 @@ object Updater {
     fun accessIntent(ctx: Context) = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:" + ctx.packageName))
 
     private fun notify(ctx: Context, title: String, text: String, pi: PendingIntent?) {
-        if (ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        if (!NotificationManagerCompat.from(ctx).areNotificationsEnabled()) return
         runCatching {
             NotificationManagerCompat.from(ctx).notify(NOTE_ID, NotificationCompat.Builder(ctx, CH)
                 .setSmallIcon(android.R.drawable.stat_sys_download_done).setContentTitle(title).setContentText(text)

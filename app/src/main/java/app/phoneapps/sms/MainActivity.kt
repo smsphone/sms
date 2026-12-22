@@ -49,6 +49,7 @@ import app.phoneapps.sms.ui.theme.isDark
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -94,6 +95,8 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         // Роль SMS по умолчанию и разрешения меняются вне приложения — ContentObserver этого не видит.
         Graph.repo.requestRefresh()
+        // SIM и разрешение «Телефон» тоже меняются вне приложения.
+        Graph.scope.launch(Dispatchers.IO) { app.phoneapps.sms.data.Sims.refresh(applicationContext) }
         app.phoneapps.sms.update.Updater.uiVisible = true
         // Служба управления с ПК запускается отсюда: из фона Android может не дать её запустить.
         app.phoneapps.sms.pc.PcRemote.update(this)

@@ -2,7 +2,10 @@ package app.phoneapps.sms.ui
 
 import app.phoneapps.sms.smart.Senders
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -20,11 +23,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Report
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Sms
 import androidx.compose.material3.Badge
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
@@ -55,8 +61,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import app.phoneapps.sms.Graph
 import app.phoneapps.sms.data.AppSettings
 import app.phoneapps.sms.data.Conversation
+import app.phoneapps.sms.data.Pins
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -71,9 +80,9 @@ fun ConversationsScreen(onOpen: (Long, String) -> Unit, onNew: () -> Unit, onSpa
     val listState = rememberLazyListState()
     val fabExpanded by remember { derivedStateOf { listState.firstVisibleItemIndex == 0 } }
 
-    val list = remember(snap, query) {
+    val list = remember(snap, query, s.pinned) {
         val q = query.trim().lowercase()
-        if (q.isEmpty()) snap.conversations
+        if (q.isEmpty()) Pins.sort(snap.conversations, s.pinned)
         else snap.conversations.filter { c ->
             c.sender.display.lowercase().contains(q) || c.address.lowercase().contains(q) || c.title?.lowercase()?.contains(q) == true ||
                 snap.threads[c.threadId].orEmpty().any { !it.verdict.hidden && it.msg.body.lowercase().contains(q) }
@@ -134,7 +143,7 @@ fun ConversationsScreen(onOpen: (Long, String) -> Unit, onNew: () -> Unit, onSpa
                     trailingContent = { Text(snap.spam.size.toString(), style = MaterialTheme.typography.labelLarge) },
                 )
             }
-            items(list, key = { it.threadId }) { c -> ConversationRow(c, s) { onOpen(c.threadId, c.address) } }
+            items(list, key = { it.threadId }) { c -> ConversationRow(c, s, Modifier.animateItem()) { onOpen(c.threadId, c.address) } }
             if (snap.loaded && list.isEmpty()) item(key = "empty") {
                 Column(Modifier.fillMaxWidth().padding(top = 96.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(Icons.Outlined.Sms, null, tint = MaterialTheme.colorScheme.outline, modifier = Modifier.size(56.dp))
@@ -146,8 +155,11 @@ fun ConversationsScreen(onOpen: (Long, String) -> Unit, onNew: () -> Unit, onSpa
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ConversationRow(c: Conversation, s: AppSettings, onClick: () -> Unit) {
+private fun ConversationRow(c: Conversation, s: AppSettings, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val pinned = Pins.isPinned(c, s.pinned)
+    var menu by remember { mutableStateOf(false) }
     val unread = c.unread > 0
     val cs = MaterialTheme.colorScheme
     val m = c.last.msg
@@ -157,16 +169,25 @@ private fun ConversationRow(c: Conversation, s: AppSettings, onClick: () -> Unit
         c.title != null -> c.last.sender.display + ": "
         else -> ""
     }
+    // Долгое нажатие — закрепить чат вверху списка.
+    Box(modifier) {
+    DropdownMenu(menu, { menu = false }) {
+        DropdownMenuItem(text = { Text(if (pinned) "Открепить" else "Закрепить вверху") }, leadingIcon = { Icon(Icons.Outlined.PushPin, null) }, onClick = {
+            menu = false; Graph.scope.launch { Graph.settings.update { it.copy(pinned = Pins.toggle(it.pinned, Senders.prefKey(c.address))) } }
+        })
+    }
     ListItem(
-        modifier = Modifier.clickable(onClick = onClick).padding(vertical = if (s.compactList) 0.dp else 2.dp),
+        modifier = Modifier.combinedClickable(onClick = onClick, onLongClickLabel = if (Pins.canPin(c)) "Закрепить или открепить" else null,
+            onLongClick = if (Pins.canPin(c)) { { menu = true } } else null).padding(vertical = if (s.compactList) 0.dp else 2.dp),
         leadingContent = if (s.showAvatars) { { Avatar(c.sender, if (s.compactList) 40.dp else 52.dp) } } else null,
         headlineContent = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    c.title ?: c.sender.display, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    c.title ?: c.sender.display, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     fontWeight = if (unread) FontWeight.Bold else FontWeight.Normal,
                     modifier = Modifier.weight(1f, fill = false),
                 )
+                if (pinned) Icon(Icons.Outlined.PushPin, "Закреплён", Modifier.padding(start = 4.dp).size(16.dp), tint = cs.primary)
                 if (s.bankBadges && c.title == null) SenderMark(c.sender)
                 val tech = Senders.technical(c.sender.address)
                 val extra = if (c.title != null) "" else listOfNotNull(tech.takeIf { it != c.sender.display }, c.sender.number?.note).joinToString(" · ")
@@ -194,4 +215,5 @@ private fun ConversationRow(c: Conversation, s: AppSettings, onClick: () -> Unit
             }
         },
     )
+    }
 }

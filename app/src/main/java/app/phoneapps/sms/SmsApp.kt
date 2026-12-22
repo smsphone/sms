@@ -35,6 +35,7 @@ class SmsApp : Application() {
         // «Компьютер» и обновления: состояние из своих SharedPreferences, неотправленное — отправить.
         app.phoneapps.sms.pc.PcLink.init(this)
         app.phoneapps.sms.update.Updater.init(this)
+        Graph.scope.launch(Dispatchers.IO) { app.phoneapps.sms.data.Sims.refresh(this@SmsApp) }
         if (!BuildConfig.DEMO) Graph.scope.launch { app.phoneapps.sms.pc.PcLink.flush() }
     }
 }

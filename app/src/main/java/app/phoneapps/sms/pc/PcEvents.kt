@@ -19,7 +19,7 @@ object PcEvents {
         v.hidden || v.cls == MsgClass.AD -> "spam"
         s.bank != null || s.official != null -> "bank"
         v.cls == MsgClass.PERSONAL || s.contactName != null -> "personal"
-        v.cls == MsgClass.OPERATION || v.cls == MsgClass.SECURITY || v.cls == MsgClass.SERVICE -> "service"
+        v.cls == MsgClass.OPERATION || v.cls == MsgClass.SECURITY || v.cls == MsgClass.SERVICE || v.cls == MsgClass.ALERT -> "service"
         else -> null
     }
 

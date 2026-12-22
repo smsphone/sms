@@ -1,12 +1,10 @@
 package app.phoneapps.sms.notify
 
-import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.provider.Telephony.Sms
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -31,6 +29,8 @@ object Notifier {
     const val CH_MSG = "messages"
     const val CH_SPAM = "spam"
     const val CH_MMS = "mms"
+    /** Угроза прямо сейчас от РСЧС и МЧС. */
+    const val CH_ALERT = "alert"
     /** Подтверждение отправки SMS, звонка и удаления с ПК; заметные предупреждения о действиях с ПК. */
     const val CH_PC_ASK = "pc_ask"
     /** Что сделано с ПК: отправлено, удалено. */
@@ -44,6 +44,11 @@ object Notifier {
         nm.createNotificationChannels(listOf(
             NotificationChannel(CH_MSG, "Сообщения", NotificationManager.IMPORTANCE_HIGH).apply {
                 description = "Входящие SMS, коды и операции"
+            },
+            NotificationChannel(CH_ALERT, "Экстренные оповещения", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Атака БПЛА, ракетная опасность, «пройдите в укрытие» от РСЧС и МЧС. Чтобы звучали и в «Не беспокоить», включите это здесь"
+                enableVibration(true); vibrationPattern = longArrayOf(0, 700, 250, 700, 250, 700)
+                lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
             },
             NotificationChannel(CH_SPAM, "Спам и реклама", NotificationManager.IMPORTANCE_MIN).apply {
                 description = "Только если включено в настройках приложения"
@@ -61,8 +66,8 @@ object Notifier {
         ))
     }
 
-    private fun allowed(ctx: Context) =
-        ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    /** До Android 13 разрешения POST_NOTIFICATIONS нет, и checkSelfPermission на него всегда отвечает «нет»: спрашиваем сами уведомления. */
+    private fun allowed(ctx: Context) = NotificationManagerCompat.from(ctx).areNotificationsEnabled()
 
     fun cancel(ctx: Context, threadId: Long) {
         NotificationManagerCompat.from(ctx).cancel(threadId.toInt())
@@ -91,13 +96,34 @@ object Notifier {
         )
 
     /**
+     * Тревога сразу из самого SMS, до базы, настроек и контактов. Зовётся в главном потоке: только быстрые вызовы.
+     * Потом notifyThread(quiet = true) без звука заменит его обычным видом диалога (тот же id).
+     */
+    fun notifyAlert(ctx: Context, threadId: Long, address: String, body: String, sentAt: Long) {
+        if (!allowed(ctx)) return
+        val late = app.phoneapps.sms.smart.Alerts.delay(sentAt, System.currentTimeMillis())
+        val b = NotificationCompat.Builder(ctx, CH_ALERT)
+            .setSmallIcon(R.drawable.ic_stat_msg)
+            .setContentTitle(address).setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setCategory(NotificationCompat.CATEGORY_ALARM).setPriority(NotificationCompat.PRIORITY_MAX)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setContentIntent(openIntent(ctx, threadId, address)).setAutoCancel(true)
+        late?.let { b.setSubText("сеть доставляла $it") }
+        runCatching { NotificationManagerCompat.from(ctx).notify(threadId.toInt(), b.build()) }
+    }
+
+    /**
      * Уведомление диалога: все непрочитанные несрытые сообщения (SMS и загруженные MMS) в стиле переписки.
      * У MMS вместо пустого текста — «Фото», «Видео»…, у последнего MMS с картинкой — её миниатюра.
      * На экране блокировки, как и у SMS, без содержимого (если в настройках не разрешено иное).
+     * quiet — уже прозвучало (notifyAlert): только обновить вид.
      */
-    fun notifyThread(ctx: Context, threadId: Long, sender: SenderInfo, s: AppSettings) {
+    fun notifyThread(ctx: Context, threadId: Long, sender: SenderInfo, s: AppSettings, quiet: Boolean = false, late: String? = null) {
         if (!allowed(ctx)) return
         val repo = Graph.repo
+        // SMS разбудило процесс: список SIM мог ещё не прочитаться.
+        if (app.phoneapps.sms.data.Sims.state.value.isEmpty()) app.phoneapps.sms.data.Sims.refresh(ctx)
         val overrides = Graph.store.overrides()
         data class Row(val id: Long, val address: String, val body: String, val date: Long, val sub: Int, val v: Verdict,
                        val image: Long = -1, val group: Boolean = false)
@@ -146,16 +172,19 @@ object Notifier {
         }
         if (shown.any { it.group }) style.setGroupConversation(true).setConversationTitle("Групповой чат")
 
-        val channel = if (allHidden) CH_SPAM else SenderSounds.channelFor(ctx, sender.address) ?: CH_MSG
+        val urgent = latest.v.urgent
+        val channel = if (allHidden) CH_SPAM else if (urgent) CH_ALERT else SenderSounds.channelFor(ctx, sender.address) ?: CH_MSG
         val b = NotificationCompat.Builder(ctx, channel)
             .setSmallIcon(R.drawable.ic_stat_msg)
             .setStyle(style)
             .setContentIntent(openIntent(ctx, threadId, sender.address))
             .setAutoCancel(true)
-            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setCategory(if (urgent) NotificationCompat.CATEGORY_ALARM else NotificationCompat.CATEGORY_MESSAGE)
+            .setOnlyAlertOnce(quiet)
             .setWhen(latest.date)
             .setShortcutId(null)
-            .setVisibility(if (s.lockScreenPreview) NotificationCompat.VISIBILITY_PUBLIC else NotificationCompat.VISIBILITY_PRIVATE)
+            // Текст тревоги не личный: виден и на заблокированном экране.
+            .setVisibility(if (s.lockScreenPreview || shown.all { it.v.urgent }) NotificationCompat.VISIBILITY_PUBLIC else NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(
                 NotificationCompat.Builder(ctx, channel).setSmallIcon(R.drawable.ic_stat_msg)
                     .setContentTitle("Новое сообщение").build(),
@@ -163,6 +192,9 @@ object Notifier {
         val hint = when {
             latest.v.danger -> latest.v.risks.first().text
             latest.v.cls == MsgClass.OTP && sender.isBank -> "Никому не сообщайте код. Сотрудники банка его не спрашивают."
+            late != null -> "сеть доставляла $late"
+            // Больше одной SIM — на какую пришло.
+            app.phoneapps.sms.data.Sims.label(latest.sub) != null -> app.phoneapps.sms.data.Sims.label(latest.sub)
             else -> null
         }
         val code = latest.v.code

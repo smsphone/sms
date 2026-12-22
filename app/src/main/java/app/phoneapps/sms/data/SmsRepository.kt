@@ -118,6 +118,8 @@ class SmsRepository(
 
     fun verdict(msgId: Long, body: String, sender: SenderInfo, s: AppSettings, overrides: Map<Long, Boolean>): Verdict {
         val base = Classifier.classify(body, sender)
+        // Оповещения РСЧС и МЧС не прячем ни по какому правилу: ошибка здесь стоит дороже лишнего сообщения.
+        if (base.cls == app.phoneapps.sms.smart.MsgClass.ALERT) return base
         var hidden = s.filterEnabled && base.hidden
         var user = false
         if (sender.allSpam) { hidden = true; user = true }
@@ -254,14 +256,16 @@ class SmsRepository(
     suspend fun send(address: String, text: String, subId: Int = -1): Long = withContext(Dispatchers.IO) {
         // Демо-сборка: ничего не отправляется и не записывается в «Исходящие».
         if (BuildConfig.DEMO) { Demo.toast(ctx); return@withContext -1L }
+        // В базу пишем ту SIM, с которой действительно уходит: по ней подпись у сообщения и следующий ответ.
+        val sub = realSub(subId)
         val values = ContentValues().apply {
             put(Sms.ADDRESS, address); put(Sms.BODY, text); put(Sms.DATE, System.currentTimeMillis())
             put(Sms.READ, 1); put(Sms.SEEN, 1); put(Sms.TYPE, Sms.MESSAGE_TYPE_OUTBOX)
-            if (subId >= 0) put(Sms.SUBSCRIPTION_ID, subId)
+            if (sub >= 0) put(Sms.SUBSCRIPTION_ID, sub)
         }
         val uri = ctx.contentResolver.insert(Sms.Outbox.CONTENT_URI, values) ?: error("Не удалось сохранить сообщение")
         try {
-            val sm = smsManager(subId)
+            val sm = smsManager(sub)
             val parts = divide(sm, text)
             val intents = ArrayList<PendingIntent>(parts.size)
             parts.indices.forEach { i ->
@@ -295,10 +299,19 @@ class SmsRepository(
         runCatching { ctx.contentResolver.update(uri, ContentValues().apply { put(Sms.TYPE, type) }, null, null) }
     }
 
+    /**
+     * SIM не указана (команда с ПК, ответ из уведомления) — явно берём SIM для SMS по умолчанию. Если список карт известен,
+     * вынутая карта заменяется, а при «спрашивать каждый раз» (умолчания нет) берётся первая: без неё Android не отправит.
+     */
+    private fun realSub(subId: Int): Int {
+        val def = SubscriptionManager.getDefaultSmsSubscriptionId()
+        val active = Sims.state.value.map { it.subId }
+        return if (active.isEmpty()) (if (subId >= 0) subId else def) else SimPick.of(subId, -1, def, active)
+    }
+
     @Suppress("DEPRECATION")
     fun smsManager(subId: Int): SmsManager {
-        // SIM не указана (команда с ПК, ответ из уведомления): берём SIM для SMS по умолчанию явно.
-        val sub = if (subId >= 0) subId else SubscriptionManager.getDefaultSmsSubscriptionId()
+        val sub = realSub(subId)
         val valid = SubscriptionManager.isValidSubscriptionId(sub)
         return if (Build.VERSION.SDK_INT >= 31) {
             val base = ctx.getSystemService(SmsManager::class.java)

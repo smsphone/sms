@@ -62,6 +62,10 @@ object SmsBackupFormat {
         bool("riskWarnings", { it.riskWarnings }) { s, v -> s.copy(riskWarnings = v) },
         bool("otpCopyAction", { it.otpCopyAction }) { s, v -> s.copy(otpCopyAction = v) },
         bool("lockScreenPreview", { it.lockScreenPreview }) { s, v -> s.copy(lockScreenPreview = v) },
+        Field("pinned", { s, o -> o.put("pinned", JSONArray(s.pinned)) }, { v, s ->
+            (v as? JSONArray)?.let { a -> (0 until a.length()).mapNotNull { (a.opt(it) as? String)?.replace("\n", "")?.takeIf { k -> k.isNotBlank() } }.distinct() }
+                ?.let { s.copy(pinned = it) }
+        }),
     )
 
     /** Имена полей настроек в файле (для теста: ни одно поле AppSettings не забыто). */

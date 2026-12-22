@@ -36,8 +36,10 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Password
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Report
 import androidx.compose.material.icons.outlined.Restore
+import androidx.compose.material.icons.outlined.SimCard
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.DropdownMenu
@@ -80,6 +82,7 @@ import app.phoneapps.sms.Graph
 import app.phoneapps.sms.data.AppSettings
 import app.phoneapps.sms.data.BubbleStyle
 import app.phoneapps.sms.data.Item
+import app.phoneapps.sms.data.Sims
 import app.phoneapps.sms.notify.Notifier
 import app.phoneapps.sms.smart.MsgClass
 import app.phoneapps.sms.smart.Senders
@@ -117,6 +120,9 @@ fun ThreadScreen(threadId: Long, addressArg: String, initialText: String, autoRe
     // SIM вынули или выключили — её subId больше не действует: тогда SIM по умолчанию (-1).
     // Действует ли SIM, проверяем в момент отправки: её могли вынуть, пока экран открыт.
     val lastSub = items.lastOrNull { it.msg.subId >= 0 }?.msg?.subId ?: -1
+    // SIM, выбранная вручную над полем ввода (-1 — сама: последняя переписка, потом SIM для SMS из настроек телефона).
+    var chosenSub by rememberSaveable(threadId) { mutableStateOf(-1) }
+    val sims by app.phoneapps.sms.data.Sims.state.collectAsStateWithLifecycle()
     // Групповой MMS-чат: участники из последнего группового MMS. Ответить в него нельзя (MMS приложение не отправляет).
     val members = items.lastOrNull { it.msg.mms?.members != null }?.msg?.mms?.members
     val groupTitle by produceState(initialValue = null as String?, members) {
@@ -198,7 +204,8 @@ fun ThreadScreen(threadId: Long, addressArg: String, initialText: String, autoRe
                             leadingIcon = { Icon(Icons.Outlined.AccountBalance, null) },
                             onClick = { menu = false; Graph.scope.launch { Graph.repo.setSender(address, !trusted, false) } },
                         )
-                        DropdownMenuItem(
+                        // Оповещения РСЧС и МЧС в спам не уходят: правило для них не действует, поэтому и не предлагаем.
+                        if (!app.phoneapps.sms.smart.Alerts.isOfficial(address)) DropdownMenuItem(
                             text = { Text(if (allSpam) "Не считать отправителя спамом" else "Всё от отправителя — в спам") },
                             leadingIcon = { Icon(Icons.Outlined.Block, null) },
                             onClick = { menu = false; Graph.scope.launch { Graph.repo.setSender(address, false, !allSpam) } },
@@ -208,6 +215,14 @@ fun ThreadScreen(threadId: Long, addressArg: String, initialText: String, autoRe
                             leadingIcon = { Icon(Icons.Outlined.MusicNote, null) },
                             onClick = { menu = false; soundDialog = true },
                         )
+                        if (members == null && address.isNotBlank()) {
+                            val pinKey = Senders.prefKey(address)
+                            DropdownMenuItem(
+                                text = { Text(if (pinKey in s.pinned) "Открепить чат" else "Закрепить чат вверху") },
+                                leadingIcon = { Icon(Icons.Outlined.PushPin, null) },
+                                onClick = { menu = false; Graph.scope.launch { Graph.settings.update { it.copy(pinned = app.phoneapps.sms.data.Pins.toggle(it.pinned, pinKey)) } } },
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text("Иконка и цвет") },
                             leadingIcon = { Icon(Icons.Outlined.Palette, null) },
@@ -230,6 +245,7 @@ fun ThreadScreen(threadId: Long, addressArg: String, initialText: String, autoRe
                     Text("Текст вставлен другим приложением или сайтом. Проверьте, кому и что отправляете",
                         style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
                 }
+                if (sender?.canReply != false && members == null) SimPicker(sims, app.phoneapps.sms.data.Sims.pick(chosenSub, lastSub)) { chosenSub = it }
                 Composer(
                     text = text, onText = { text = it }, enabled = sender?.canReply != false && members == null,
                     disabledText = if (members != null) "Ответить в групповой чат нельзя: приложение пока не отправляет MMS"
@@ -243,8 +259,10 @@ fun ThreadScreen(threadId: Long, addressArg: String, initialText: String, autoRe
                             val newThread = tid < 0
                             // Отправка живёт в области приложения: уход с экрана её не прервёт.
                             val app = ctx.applicationContext
+                            // Список SIM известен — отправляем ровно с той, что показана над полем ввода.
+                            val sub = if (sims.isEmpty()) activeSub(lastSub) else Sims.pick(chosenSub, lastSub)
                             Graph.scope.launch {
-                                runCatching { Graph.repo.send(address, t, activeSub(lastSub)) }
+                                runCatching { Graph.repo.send(address, t, sub) }
                                     .onFailure { e -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { Toast.makeText(app, "Не отправлено: " + (e.message ?: "ошибка"), Toast.LENGTH_LONG).show() } }
                                 // Диалога не было: запись SMS его создала (даже неудачная) — показываем его.
                                 if (newThread) {
@@ -349,7 +367,7 @@ private fun Bubble(item: Item, s: AppSettings, onCall: (String) -> Unit, showSen
                 if (m.body.isNotBlank()) DropdownMenuItem(text = { Text("Копировать текст") }, leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) }, onClick = {
                     menu = false; copy(ctx, m.body, sensitive = item.verdict.code != null)
                 })
-                if (m.incoming) {
+                if (m.incoming && item.verdict.cls != MsgClass.ALERT) {
                     if (item.verdict.hidden) DropdownMenuItem(text = { Text("Не спам") }, leadingIcon = { Icon(Icons.Outlined.Restore, null) }, onClick = {
                         menu = false; Graph.scope.launch { Graph.repo.setHidden(m.id, false) }
                     }) else DropdownMenuItem(text = { Text("Это спам") }, leadingIcon = { Icon(Icons.Outlined.Report, null) }, onClick = {
@@ -370,6 +388,10 @@ private fun Bubble(item: Item, s: AppSettings, onCall: (String) -> Unit, showSen
             if (!out && item.verdict.cls != MsgClass.NONE && item.verdict.cls != MsgClass.PERSONAL) {
                 Text(item.verdict.cls.label, style = MaterialTheme.typography.labelSmall, color = cs.primary)
             }
+            // Больше одной SIM — с какой или на какую.
+            val sims by app.phoneapps.sms.data.Sims.state.collectAsStateWithLifecycle()
+            val sim = remember(sims, m.subId) { app.phoneapps.sms.data.Sims.label(m.subId) }
+            if (sim != null) Text(sim, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
             Text(status, style = MaterialTheme.typography.labelSmall, color = if (m.failed) cs.error else cs.onSurfaceVariant)
         }
         val code = item.verdict.code
@@ -388,6 +410,27 @@ private fun copy(ctx: android.content.Context, text: String, sensitive: Boolean)
     if (sensitive) clip.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
     ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
     if (android.os.Build.VERSION.SDK_INT < 33) Toast.makeText(ctx, "Скопировано", Toast.LENGTH_SHORT).show()
+}
+
+/** Больше одной SIM: с какой уйдёт сообщение, касание — выбрать другую. Без разрешения «Телефон» — кнопка, которая его просит. */
+@Composable
+private fun SimPicker(sims: List<app.phoneapps.sms.data.Sim>, current: Int, onPick: (Int) -> Unit) {
+    val ctx = LocalContext.current
+    val need by app.phoneapps.sms.data.Sims.needPermission.collectAsStateWithLifecycle()
+    val ask = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) Graph.scope.launch(Dispatchers.IO) { app.phoneapps.sms.data.Sims.refresh(ctx.applicationContext) }
+        else Toast.makeText(ctx, "Без разрешения «Телефон» Android не показывает список SIM. Его можно выдать в настройках приложения", Toast.LENGTH_LONG).show()
+    }
+    var open by remember { mutableStateOf(false) }
+    val icon: @Composable () -> Unit = { Icon(Icons.Outlined.SimCard, null, Modifier.size(18.dp)) }
+    if (sims.size > 1) Box(Modifier.padding(start = 12.dp)) {
+        AssistChip(onClick = { open = true }, label = { Text(sims.firstOrNull { it.subId == current }?.label ?: "SIM", maxLines = 1, overflow = TextOverflow.Ellipsis) }, leadingIcon = icon)
+        DropdownMenu(open, { open = false }) {
+            for (s in sims) DropdownMenuItem(text = { Text(s.label) }, leadingIcon = icon, onClick = { open = false; onPick(s.subId) })
+        }
+    } else if (need) Box(Modifier.padding(start = 12.dp)) {
+        AssistChip(onClick = { ask.launch(android.Manifest.permission.READ_PHONE_STATE) }, label = { Text("Выбрать SIM") }, leadingIcon = icon)
+    }
 }
 
 @Composable

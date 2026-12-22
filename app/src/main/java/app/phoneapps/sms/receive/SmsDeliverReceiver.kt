@@ -5,24 +5,42 @@ import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.provider.Telephony
 import android.provider.Telephony.Sms
 import app.phoneapps.sms.Graph
 import app.phoneapps.sms.notify.Notifier
+import app.phoneapps.sms.smart.Alerts
+import app.phoneapps.sms.smart.Classifier
+import app.phoneapps.sms.smart.SenderInfo
+import app.phoneapps.sms.smart.Senders
 import kotlinx.coroutines.launch
 
 /** SMS_DELIVER приходит только приложению по умолчанию: мы обязаны сами сохранить сообщение. */
 class SmsDeliverReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Sms.Intents.SMS_DELIVER_ACTION) return
+        // Тревога РСЧС (атака БПЛА): уведомление — первым делом, прямо здесь, база и разбор — потом.
+        val alerted = runCatching { alertNow(context.applicationContext, intent) }.getOrDefault(false)
         val pending = goAsync()
         Graph.scope.launch {
             // Сбой разбора не должен ронять процесс: сообщение уже в базе или придёт повторно.
-            try { runCatching { handle(context.applicationContext, intent) }.onFailure { android.util.Log.w("sms", "deliver failed: " + it.javaClass.simpleName) } }
+            try { runCatching { handle(context.applicationContext, intent, alerted) }.onFailure { android.util.Log.w("sms", "deliver failed: " + it.javaClass.simpleName) } }
             finally { pending.finish() }
         }
     }
 
-    private suspend fun handle(ctx: Context, intent: Intent) {
+    private fun alertNow(ctx: Context, intent: Intent): Boolean {
+        val parts = Sms.Intents.getMessagesFromIntent(intent) ?: return false
+        val address = parts.firstOrNull()?.let { it.displayOriginatingAddress ?: it.originatingAddress } ?: return false
+        if (!Alerts.isOfficial(address)) return false
+        val body = parts.joinToString("") { it.displayMessageBody ?: "" }
+        val bare = SenderInfo(address, Senders.kind(address), null, null, null, null, false, false)
+        if (!Classifier.classify(body, bare).urgent) return false
+        Notifier.notifyAlert(ctx, Telephony.Threads.getOrCreateThreadId(ctx, address), address, body, parts[0].timestampMillis)
+        return true
+    }
+
+    private suspend fun handle(ctx: Context, intent: Intent, alerted: Boolean) {
         val parts = Sms.Intents.getMessagesFromIntent(intent) ?: return
         if (parts.isEmpty()) return
         val first = parts[0]
@@ -58,8 +76,9 @@ class SmsDeliverReceiver : BroadcastReceiver() {
         val s = Graph.settings.current()
         val sender = repo.identify(address)
         val verdict = repo.verdict(id, body, sender, s, Graph.store.overrides())
-        if (threadId != Graph.openThread && (!verdict.hidden || s.notifySpam)) {
-            Notifier.notifyThread(ctx, threadId, sender, s)
+        if ((alerted || threadId != Graph.openThread) && (!verdict.hidden || s.notifySpam)) {
+            Notifier.notifyThread(ctx, threadId, sender, s, quiet = alerted,
+                late = if (verdict.urgent) Alerts.delay(sentAt, System.currentTimeMillis()) else null)
         }
         repo.requestRefresh()
         // На компьютер, если он подключён (Настройки → Компьютер) и такие SMS выбраны.

@@ -16,6 +16,7 @@ class SettingsBackupFormatTest {
         themeMode = ThemeMode.LIGHT, dynamicColor = false, seedColor = SEED_COLORS[5], amoled = true, fontScale = 1.1f,
         bubbleRadius = 9, bubbleStyle = BubbleStyle.FILLED, compactList = true, showAvatars = false, filterEnabled = false,
         notifySpam = true, bankBadges = false, riskWarnings = false, otpCopyAction = false, lockScreenPreview = true,
+        pinned = listOf("70000000002", "EXAMPLEBANK"),
     )
     private val senders = mapOf("EXAMPLEBANK" to SenderPref(trusted = true, allSpam = false), "70000000001" to SenderPref(trusted = false, allSpam = true))
     private val sounds = listOf(SenderSound("EXAMPLESHOP", "content://media/internal/audio/media/1", 3, "ExampleShop"), SenderSound("70000000002", "", 1, "+70000000002"))

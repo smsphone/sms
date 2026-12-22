@@ -2,7 +2,9 @@ package app.phoneapps.sms.smart
 
 enum class MsgClass(val label: String) {
     OTP("Код"), OPERATION("Операция"), SECURITY("Безопасность"), AD("Реклама"),
-    PERSONAL("Личное"), SERVICE("Уведомление"), NONE("")
+    PERSONAL("Личное"), SERVICE("Уведомление"), NONE(""),
+    /** РСЧС и МЧС: не прячется никогда, даже по правилу «всё в спам» (см. Alerts). */
+    ALERT("Оповещение")
 }
 
 enum class RiskLevel { WARN, DANGER }
@@ -15,6 +17,8 @@ data class Verdict(
     val code: String?,
     val risks: List<Risk>,
     val userSet: Boolean = false,
+    /** Угроза прямо сейчас (атака БПЛА, «пройдите в укрытие») от РСЧС: уведомление сразу и в своём канале. */
+    val urgent: Boolean = false,
 ) {
     val danger get() = risks.any { it.level == RiskLevel.DANGER }
     companion object { val NONE = Verdict(MsgClass.NONE, false, emptyList(), null, emptyList()) }
@@ -124,6 +128,11 @@ object Classifier {
 
     fun classify(raw: String, sender: SenderInfo): Verdict {
         val t = raw.take(MAX_CHARS).lowercase().replace('ё', 'е')
+        if (Alerts.isOfficial(sender.address)) {
+            val risks = risks(t, sender, MsgClass.ALERT)
+            return Verdict(MsgClass.ALERT, false, emptyList(), null, risks,
+                urgent = risks.none { it.level == RiskLevel.DANGER } && linkRx.findAll(t).all { host(it.value).endsWith(".gov.ru") } && Alerts.isUrgent(t))
+        }
         val code = findCode(t)
 
         val reasons = ArrayList<String>()
@@ -180,6 +189,8 @@ object Classifier {
             // Незнакомый номер со ссылкой — не «Операция»: «оплатите доставку 150 р: …» — приманка, а не списание.
             isOp && !(stranger && strangerLink) && !(strong && ad >= 4) && !(ad >= 4 && !primary) -> MsgClass.OPERATION
             isSec && ad < 2 -> MsgClass.SECURITY
+            // Об угрозе атаки предупреждают и другие (область, оператор): «пройдите в укрытие!» — не реклама. Со ссылкой — как обычно.
+            Alerts.isThreat(t) && !linkRx.containsMatchIn(t) -> if (sender.kind == Senders.Kind.PHONE) MsgClass.PERSONAL else MsgClass.SERVICE
             adEnough -> MsgClass.AD
             sender.kind == Senders.Kind.PHONE -> MsgClass.PERSONAL
             else -> MsgClass.SERVICE
@@ -231,7 +242,8 @@ object Classifier {
         if (codeReq.containsMatchIn(t)) out += if (knownBank)
             Risk(RiskLevel.WARN, "В сообщении сказано, что код можно назвать. Называйте его, только если сами звонили в банк.")
         else Risk(RiskLevel.DANGER, "Просят сообщить код или данные карты. Банки этого никогда не просят.")
-        if (pressure.containsMatchIn(t)) out += Risk(RiskLevel.DANGER, "Похоже на схему мошенников: «безопасный счёт», «служба безопасности», срочность.")
+        // «Срочно пройдите в укрытие» от РСЧС — не давление мошенников.
+        if (cls != MsgClass.ALERT && pressure.containsMatchIn(t)) out += Risk(RiskLevel.DANGER, "Похоже на схему мошенников: «безопасный счёт», «служба безопасности», срочность.")
         if (appInstall.containsMatchIn(t) && !knownBank) out += Risk(RiskLevel.DANGER, "Просят установить приложение по ссылке. Банковские приложения ставят только из магазина приложений.")
 
         if (callVerb.containsMatchIn(t)) phoneRx.find(t)?.let { m ->

@@ -2,6 +2,18 @@
  "note": "Generic directory of well-known Russian organizations that send SMS (government, operators, retail, delivery, transport, tech, media, services, health). Banks excluded (separate list). Built from public sources only, not from any personal data. Sender IDs are best-effort alpha names; match case-insensitively. Logos: 192x192 PNG of each brand's own site icon (official site icon/manifest, else Google favicon service), padded for circular display; logo null when no reliable image was found.",
  "orgs": [
   {
+   "name": "МЧС России (РСЧС)",
+   "domain": "mchs.gov.ru",
+   "category": "gov",
+   "senders": [
+    "RSCHS",
+    "РСЧС",
+    "MCHS",
+    "МЧС"
+   ],
+   "logo": null
+  },
+  {
    "name": "Госуслуги",
    "domain": "gosuslugi.ru",
    "category": "gov",

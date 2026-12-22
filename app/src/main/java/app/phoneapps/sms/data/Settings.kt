@@ -46,6 +46,8 @@ data class AppSettings(
     val riskWarnings: Boolean = true,
     val otpCopyAction: Boolean = true,
     val lockScreenPreview: Boolean = false,
+    /** Закреплённые чаты: ключи отправителей (Senders.prefKey), вверху списка в порядке закрепления. */
+    val pinned: List<String> = emptyList(),
 )
 
 private val Context.ds by preferencesDataStore("settings")
@@ -67,6 +69,7 @@ class SettingsRepo(private val ctx: Context) {
         val risk = booleanPreferencesKey("risk")
         val otp = booleanPreferencesKey("otp_copy")
         val lock = booleanPreferencesKey("lock_preview")
+        val pinned = stringPreferencesKey("pinned")
     }
 
     val flow: Flow<AppSettings> = ctx.ds.data.catch { emit(emptyPreferences()) }.map { read(it) }
@@ -95,6 +98,7 @@ class SettingsRepo(private val ctx: Context) {
             riskWarnings = p[K.risk] ?: d.riskWarnings,
             otpCopyAction = p[K.otp] ?: d.otpCopyAction,
             lockScreenPreview = p[K.lock] ?: d.lockScreenPreview,
+            pinned = p[K.pinned]?.split('\n')?.filter { it.isNotBlank() } ?: d.pinned,
         )
     }
 
@@ -114,5 +118,6 @@ class SettingsRepo(private val ctx: Context) {
         p[K.risk] = s.riskWarnings
         p[K.otp] = s.otpCopyAction
         p[K.lock] = s.lockScreenPreview
+        p[K.pinned] = s.pinned.joinToString("\n")
     }
 }
