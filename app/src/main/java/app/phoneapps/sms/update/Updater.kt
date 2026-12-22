@@ -62,7 +62,8 @@ data class UpdateState(
 
 /**
  * Самообновление из GitHub Releases своего открытого репозитория (BuildConfig.UPDATE_REPO).
- * В релизе один APK и manifest.json: {"apps": {pkg: {versionCode, versionName, file, sha256, size}}}.
+ * В релизе APK на каждый процессор и manifest.json: {"apps": {pkg: {versionCode, versionName, file, sha256, size,
+ * "abis": {"arm64-v8a": {file, sha256, size}, "armeabi-v7a": {…}}}}}. Без abis (старые релизы) берётся file.
  *
  * Перед установкой проверяется: размер и SHA-256 файла из manifest.json, имя пакета, номер версии и то, что
  * APK подписан тем же ключом (SHA-256 сертификатов совпадают) или ключом, сменённым по правилам Android
@@ -180,6 +181,10 @@ object Updater {
         JSONObject(inputStream.use { readLimited(it, MAX_JSON).decodeToString() })
     } finally { disconnect() }
 
+    /** Файл релиза для процессора этого телефона: abis идут от лучшего к худшему. Подходящего нет — общий file. */
+    fun apkFor(entry: JSONObject, abis: List<String>): JSONObject =
+        entry.optJSONObject("abis")?.let { m -> abis.firstNotNullOfOrNull { m.optJSONObject(it) } } ?: entry
+
     /** Проверить, есть ли новая версия. */
     suspend fun check(): UpdateState = withContext(Dispatchers.IO) {
         if (!configured) return@withContext _state.value.copy(error = "В этой сборке не указан репозиторий обновлений").also { _state.value = it }
@@ -193,9 +198,10 @@ object Updater {
             val a = man.getJSONObject("apps").optJSONObject(app.packageName) ?: throw IllegalStateException("В релизе нет этого приложения")
             val code = a.getLong("versionCode")
             val mine = app.packageManager.getPackageInfo(app.packageName, 0).longVersionCode
+            val apk = apkFor(a, Build.SUPPORTED_ABIS.toList())
             val found = if (code <= mine) null else AppUpdate(code, a.getString("versionName"),
-                urls[a.getString("file")] ?: throw IllegalStateException("В релизе нет файла ${a.getString("file")}"),
-                a.getString("sha256").lowercase(), a.getLong("size"))
+                urls[apk.getString("file")] ?: throw IllegalStateException("В релизе нет файла ${apk.getString("file")}"),
+                apk.getString("sha256").lowercase(), apk.getLong("size"))
             if (found != null && found.size !in 1..MAX_APK) throw IllegalStateException("обновление больше ${MAX_APK shr 20} МБ или без размера — не скачиваю")
             val now = System.currentTimeMillis()
             prefs.edit().putLong("last_check", now).apply()

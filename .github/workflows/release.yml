@@ -1,4 +1,4 @@
-# Выкладывает релиз «Сообщения» из ветки release-upload: в ней лежат уже подписанный APK, manifest.json, TAG, COMMIT и NOTES.md
+# Выкладывает релиз «Сообщения» из ветки release-upload: в ней лежат уже подписанные APK, manifest.json, TAG, COMMIT и NOTES.md
 # (их кладёт scripts/release.py publish, он же заранее проверяет подпись APK). Ключ подписи на GitHub не хранится:
 # сборка и подпись только у автора.
 name: release
@@ -27,10 +27,13 @@ jobs:
           if len(apps) != 1:
               sys.exit("в manifest.json должно быть ровно одно приложение")
           for pkg, a in apps.items():
-              data = open(a["file"], "rb").read()
-              if hashlib.sha256(data).hexdigest() != a["sha256"] or len(data) != a["size"]:
-                  sys.exit(f"{a['file']}: не совпадает с manifest.json")
-              print(pkg, a["versionName"], "ok")
+              files = {f["file"]: f for f in (a, *a["abis"].values())}
+              for name, f in files.items():
+                  data = open(name, "rb").read()
+                  if hashlib.sha256(data).hexdigest() != f["sha256"] or len(data) != f["size"]:
+                      sys.exit(f"{name}: не совпадает с manifest.json")
+                  print(pkg, a["versionName"], name, "ok")
+              open("FILES", "w").write("".join(n + "\n" for n in files))
           PY
 
       - name: Выложить релиз
@@ -44,8 +47,9 @@ jobs:
             target="$(tr -d '[:space:]' < COMMIT)"
             [[ "$target" =~ ^[0-9a-f]{40}$ ]] || { echo "COMMIT: не похоже на SHA коммита" >&2; exit 1; }
           fi
-          file=$(python3 -c 'import json; print(next(iter(json.load(open("manifest.json"))["apps"].values()))["file"])')
-          gh release create "$tag" "$file" manifest.json --repo "$GITHUB_REPOSITORY" --target "$target" \
+          # FILES — список APK, только что сверенных с manifest.json.
+          mapfile -t files < FILES
+          gh release create "$tag" "${files[@]}" manifest.json --repo "$GITHUB_REPOSITORY" --target "$target" \
             --title "Сообщения ${tag#v}" --notes-file NOTES.md
 
       - name: Удалить ветку загрузки

@@ -62,6 +62,10 @@ android {
             matchingFallbacks += listOf("release")
         }
     }
+    // Отдельный APK на процессор: arm64-v8a (почти все телефоны) и armeabi-v7a (старые 32-битные). versionCode у них один,
+    // нужный файл обновлялка выбирает по manifest.json (scripts/release.py, update/Updater.kt).
+    // Общий APK нужен версиям до 0.7.2: они знают только один файл релиза.
+    splits { abi { isEnable = true; reset(); include("arm64-v8a", "armeabi-v7a"); isUniversalApk = true } }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

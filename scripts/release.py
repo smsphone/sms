@@ -9,17 +9,21 @@ stage проверяет APK до того, как он попадёт в рел
   - aapt2 dump badging: имя пакета и versionCode совпадают с app/build.gradle.kts.
 apksigner и aapt2 берутся из $ANDROID_HOME/build-tools/35.0.0 (или ANDROID_SDK_ROOT, local.properties).
 
-manifest.json: {"apps": {"app.phoneapps.sms": {versionCode, versionName, file, sha256, size}}} — его читает update/Updater.kt.
+manifest.json: {"apps": {"app.phoneapps.sms": {versionCode, versionName, file, sha256, size, abis}}} — его читает update/Updater.kt.
+abis — свой APK для каждого процессора: {"arm64-v8a": {file, sha256, size}, "armeabi-v7a": {…}}; file/sha256/size верхнего уровня —
+APK для версий приложения, которые про abis ещё не знают.
 publish кладёт APK, manifest.json, TAG, COMMIT и NOTES.md отдельным коммитом в ветку release-upload и пушит её;
 релиз создаёт GitHub Actions (.github/workflows/release.yml) и удаляет ветку. Рабочее дерево не трогается.
 COMMIT — SHA коммита main, из которого собран APK (stage записывает его при чистом рабочем дереве): на него ставится метка релиза.
 """
-import argparse, hashlib, json, os, re, shutil, subprocess, sys
+import argparse, hashlib, json, os, re, shutil, subprocess, sys, zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PKG = "app.phoneapps.sms"
 NAME = "sms"  # имя файла в релизе: sms-<версия>.apk
+ABIS = ("arm64-v8a", "armeabi-v7a")
+DEFAULT = "universal"  # какой APK получают версии до 0.7.2 (им нужен общий: они бывают и на 32-битных телефонах)
 BUILD_TOOLS = "35.0.0"
 # SHA-256 сертификата ключа релизов. Другой ключ — другое приложение: обновление не встанет поверх установленного.
 CERT_SHA256 = "0be385716977b7b667b2466b8aea6b704b9aefeea4b973c3116c9a675230797e"
@@ -58,8 +62,8 @@ def run(*args):
     return r.stdout
 
 
-def verify_apk(apk, code):
-    """Подпись, сертификат, пакет и versionCode; при любом расхождении — выход с ошибкой."""
+def verify_apk(apk, code, variant):
+    """Подпись, сертификат, пакет, versionCode и процессор; при любом расхождении — выход с ошибкой."""
     out = run(tool("apksigner"), "verify", "--print-certs", str(apk))
     certs = set(re.findall(r"certificate SHA-256 digest: ([0-9a-f]{64})", out))
     if certs != {CERT_SHA256}:
@@ -68,29 +72,36 @@ def verify_apk(apk, code):
     m = re.search(r"package: name='([^']+)' versionCode='(\d+)'", badging)
     if not m or m.group(1) != PKG or int(m.group(2)) != code:
         sys.exit(f"{apk.name}: в APK {m.groups() if m else '?'}, ожидалось ({PKG}, {code})")
+    libs = {n.split("/")[1] for n in zipfile.ZipFile(apk).namelist() if n.startswith("lib/")}
+    if variant in ABIS and libs != {variant} or variant not in ABIS and not libs >= set(ABIS):
+        sys.exit(f"{apk.name}: библиотеки для {sorted(libs)}, а файл — для {variant}")
 
 
 def stage():
     code, name = version()
-    apk = ROOT / "app/build/outputs/apk/release/app-release.apk"
-    if not apk.exists():
-        sys.exit(f"нет {apk}: сначала ./gradlew assembleRelease")
-    verify_apk(apk, code)
+    built = {v: ROOT / f"app/build/outputs/apk/release/app-{v}-release.apk" for v in dict.fromkeys((*ABIS, DEFAULT))}
+    for v, apk in built.items():
+        if not apk.exists():
+            sys.exit(f"нет {apk}: сначала ./gradlew assembleRelease")
+        verify_apk(apk, code, v)
     tag = "v" + name
     out = ROOT / "dist" / tag
     out.mkdir(parents=True, exist_ok=True)
+    for old in out.glob("*.apk"):  # остатки прошлой подготовки не должны попасть в релиз
+        old.unlink()
     # Коммит, из которого собран APK: на него релиз поставит метку. При незакоммиченных правках его не знаем.
     if git("status", "--porcelain").strip():
         (out / "COMMIT").unlink(missing_ok=True)
         print("есть незакоммиченные изменения: COMMIT не записан", file=sys.stderr)
     else:
         (out / "COMMIT").write_text(git("rev-parse", "HEAD"))
-    file = f"{NAME}-{name}.apk"
-    dst = out / file
-    shutil.copyfile(apk, dst)
-    data = dst.read_bytes()
-    man = {"apps": {PKG: {"versionCode": code, "versionName": name, "file": file,
-                          "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}}}
+    files = {}
+    for v, apk in built.items():
+        dst = out / f"{NAME}-{name}-{v}.apk"
+        shutil.copyfile(apk, dst)
+        data = dst.read_bytes()
+        files[v] = {"file": dst.name, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
+    man = {"apps": {PKG: {"versionCode": code, "versionName": name, **files[DEFAULT], "abis": {v: files[v] for v in ABIS}}}}
     (out / "manifest.json").write_text(json.dumps(man, ensure_ascii=False, indent=2) + "\n")
     print(out)
     return out, tag
@@ -111,11 +122,12 @@ def check_staged(out):
     if list(man["apps"]) != [PKG]:
         sys.exit(f"в manifest.json должно быть одно приложение {PKG}")
     a = man["apps"][PKG]
-    apk = out / a["file"]
-    data = apk.read_bytes()
-    if hashlib.sha256(data).hexdigest() != a["sha256"] or len(data) != a["size"]:
-        sys.exit(f"{a['file']} не совпадает с manifest.json")
-    verify_apk(apk, a["versionCode"])
+    for v, f in {DEFAULT: a, **a["abis"]}.items():
+        apk = out / f["file"]
+        data = apk.read_bytes()
+        if hashlib.sha256(data).hexdigest() != f["sha256"] or len(data) != f["size"]:
+            sys.exit(f"{f['file']} не совпадает с manifest.json")
+        verify_apk(apk, a["versionCode"], v)
     return out, out.name
 
 
