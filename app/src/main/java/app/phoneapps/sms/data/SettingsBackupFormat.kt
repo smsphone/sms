@@ -137,7 +137,7 @@ object SmsBackupFormat {
     fun summary(b: SmsBackup): List<String> = buildList {
         b.exportedAt?.let { add("Файл от " + it.take(16).replace('T', ' ')) }
         b.settings?.let { add("Параметры настроек: " + it.fields.size) }
-        b.senders?.let { m -> add("Правила отправителей: " + m.size + " (доверенных — " + m.values.count { it.trusted } + ", «всё в спам» — " + m.values.count { it.allSpam } + ")") }
+        b.senders?.let { m -> add("Правила отправителей: " + m.size + " (доверенных — " + m.values.count { it.trusted } + ", в чёрном списке — " + m.values.count { it.allSpam } + ")") }
         b.sounds?.let { add("Свои звуки отправителей: " + it.size) }
         b.looks?.let { add("Иконки и цвета отправителей: " + it.size) }
     }

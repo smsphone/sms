@@ -68,7 +68,7 @@ class SettingsBackupFormatTest {
         assertEquals(mapOf("EXAMPLE" to SenderPref(trusted = true, allSpam = false)), b.senders)
         assertNull("раздела нет — не трогаем", b.sounds)
         assertNull(b.looks)
-        assertEquals(listOf("Параметры настроек: 2", "Правила отправителей: 1 (доверенных — 1, «всё в спам» — 0)"), SmsBackupFormat.summary(b))
+        assertEquals(listOf("Параметры настроек: 2", "Правила отправителей: 1 (доверенных — 1, в чёрном списке — 0)"), SmsBackupFormat.summary(b))
     }
 
     @Test fun foreignAppRejected() {

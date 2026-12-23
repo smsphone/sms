@@ -126,7 +126,7 @@ object Notifier {
         if (app.phoneapps.sms.data.Sims.state.value.isEmpty()) app.phoneapps.sms.data.Sims.refresh(ctx)
         val overrides = Graph.store.overrides()
         data class Row(val id: Long, val address: String, val body: String, val date: Long, val sub: Int, val v: Verdict,
-                       val image: Long = -1, val group: Boolean = false)
+                       val image: Long = -1, val group: Boolean = false, val blocked: Boolean = false)
         val rows = ArrayList<Row>()
         ctx.contentResolver.query(
             Sms.Inbox.CONTENT_URI, arrayOf(Sms._ID, Sms.BODY, Sms.DATE, Sms.SUBSCRIPTION_ID),
@@ -134,7 +134,7 @@ object Notifier {
         )?.use { c ->
             while (c.moveToNext() && rows.size < 8) {
                 val id = c.getLong(0); val body = c.getString(1) ?: ""
-                rows += Row(id, sender.address, body, c.getLong(2), if (c.isNull(3)) -1 else c.getInt(3), repo.verdict(id, body, sender, s, overrides))
+                rows += Row(id, sender.address, body, c.getLong(2), if (c.isNull(3)) -1 else c.getInt(3), repo.verdict(id, body, sender, s, overrides), blocked = sender.allSpam)
             }
         }
         if (!app.phoneapps.sms.BuildConfig.DEMO) runCatching {
@@ -142,11 +142,13 @@ object Notifier {
             for (m in MmsReader.unread(ctx, threadId, 8)) {
                 val who = if (Senders.prefKey(m.address) == Senders.prefKey(sender.address)) sender else people.getOrPut(m.address) { repo.identify(m.address) }
                 rows += Row(m.id, m.address, m.preview, m.date, m.subId, repo.verdict(m.id, m.body, who, s, overrides),
-                    m.mms?.parts?.firstOrNull { it.isImage }?.id ?: -1, m.mms?.group == true)
+                    m.mms?.parts?.firstOrNull { it.isImage }?.id ?: -1, m.mms?.group == true, who.allSpam)
             }
             rows.sortByDescending { it.date }
             while (rows.size > 8) rows.removeAt(rows.size - 1)
         }
+        // Чёрный список: и попутно, в уведомлении о другом сообщении (групповой MMS-чат), такие SMS не показываем.
+        rows.removeAll { it.v.hidden && it.blocked }
         if (rows.isEmpty()) return
         val allHidden = rows.all { it.v.hidden }
         val shown = (if (allHidden) rows else rows.filterNot { it.v.hidden }).asReversed()

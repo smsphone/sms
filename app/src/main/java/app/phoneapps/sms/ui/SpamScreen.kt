@@ -82,14 +82,15 @@ fun SpamScreen(onBack: () -> Unit, onOpen: (Long, String) -> Unit) {
     }
 }
 
+/** Скрытое сообщение: в «Спаме» и в «Чёрном списке». */
 @Composable
-private fun SpamCard(item: Item, onOpen: (Long, String) -> Unit) {
+internal fun SpamCard(item: Item, onOpen: (Long, String) -> Unit, modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
     var expanded by remember { mutableStateOf(false) }
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         shape = RoundedCornerShape(20.dp),
-        modifier = Modifier.fillMaxWidth().animateContentSize().clickable { expanded = !expanded },
+        modifier = modifier.fillMaxWidth().animateContentSize().clickable { expanded = !expanded },
     ) {
         Column(Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -103,6 +104,7 @@ private fun SpamCard(item: Item, onOpen: (Long, String) -> Unit) {
             Spacer(Modifier.padding(top = 8.dp))
             Text(item.msg.preview, maxLines = if (expanded) Int.MAX_VALUE else 4, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
             val why = when {
+                item.sender.allSpam -> null // причина и так ясна: карточка лежит в «Чёрном списке»
                 item.verdict.userSet -> "Скрыто вами"
                 item.verdict.reasons.isNotEmpty() -> "Признаки рекламы: " + item.verdict.reasons.take(5).joinToString()
                 else -> null
@@ -111,7 +113,7 @@ private fun SpamCard(item: Item, onOpen: (Long, String) -> Unit) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = { scope.launch { Graph.repo.deleteMessage(item.msg.id) } }) { Text("Удалить") }
                 TextButton(onClick = { onOpen(item.msg.threadId, item.msg.address) }) { Text("Открыть чат") }
-                TextButton(onClick = { scope.launch { Graph.repo.setHidden(item.msg.id, false) } }) { Text("Не спам") }
+                TextButton(onClick = { scope.launch { Graph.repo.setHidden(item.msg.id, false) } }) { Text(if (item.sender.allSpam) "Показать в чате" else "Не спам") }
             }
         }
     }

@@ -18,6 +18,7 @@ import app.phoneapps.sms.BuildConfig
 import app.phoneapps.sms.Graph
 import app.phoneapps.sms.data.MmsReader
 import app.phoneapps.sms.notify.Notifier
+import app.phoneapps.sms.smart.Blacklist
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.io.File
@@ -74,7 +75,7 @@ object MmsDownloader {
         val sender = from?.let { a -> runCatching { Graph.repo.identify(a) }.getOrNull() }
         if (n == null || location == null) {
             // Извещение не разобрано или ссылка не http(s): загрузить нечего, но молча терять MMS нельзя.
-            if (sender != null && sender.allSpam && !s.notifySpam) return
+            if (sender != null && sender.allSpam) return
             val thread = sender?.let { runCatching { Telephony.Threads.getOrCreateThreadId(ctx, it.address) }.getOrNull() } ?: -1L
             Notifier.notifyMmsProblem(ctx, thread, sender, s, "Пришло MMS, но извещение оператора испорчено — загрузить его нельзя.")
             return
@@ -174,7 +175,7 @@ object MmsDownloader {
         val s = Graph.settings.current()
         val sender = repo.identify(msg.address)
         val verdict = repo.verdict(key, msg.body, sender, s, Graph.store.overrides())
-        if (thread != Graph.openThread && (!verdict.hidden || s.notifySpam)) Notifier.notifyThread(ctx, thread, sender, s)
+        if (thread != Graph.openThread && Blacklist.notifies(verdict, sender, s.notifySpam)) Notifier.notifyThread(ctx, thread, sender, s)
     }
 
     /** Неудача: автоматический повтор, пока они есть, иначе отметка «не загружено» и (для автоматической) уведомление. */
@@ -192,7 +193,7 @@ object MmsDownloader {
         if (auto) Graph.scope.launch {
             val s = Graph.settings.current()
             val sender = p.from?.let { a -> runCatching { Graph.repo.identify(a) }.getOrNull() }
-            if (sender != null && sender.allSpam && !s.notifySpam) return@launch
+            if (sender != null && sender.allSpam) return@launch
             Notifier.notifyMmsProblem(ctx, p.thread, sender, s,
                 "Не удалось загрузить MMS. Проверьте мобильную сеть и нажмите «Загрузить» в чате.")
         }

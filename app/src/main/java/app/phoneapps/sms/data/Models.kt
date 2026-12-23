@@ -91,8 +91,13 @@ data class Conversation(
 data class Snapshot(
     val loaded: Boolean,
     val conversations: List<Conversation>,
+    /** Скрытое фильтром или вручную, кроме чёрного списка. */
     val spam: List<Item>,
     val threads: Map<Long, List<Item>>,
+    /** Скрытое от отправителей из чёрного списка (правило allSpam). */
+    val blocked: List<Item> = emptyList(),
+    /** Кто в чёрном списке: ключи Senders.prefKey. */
+    val blockedKeys: Set<String> = emptySet(),
 ) {
     companion object { val EMPTY = Snapshot(false, emptyList(), emptyList(), emptyMap()) }
 }

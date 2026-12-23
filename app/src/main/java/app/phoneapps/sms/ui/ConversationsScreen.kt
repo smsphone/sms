@@ -1,5 +1,6 @@
 package app.phoneapps.sms.ui
 
+import app.phoneapps.sms.smart.Alerts
 import app.phoneapps.sms.smart.Senders
 
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -22,6 +23,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Chat
+import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Report
@@ -69,7 +71,7 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ConversationsScreen(onOpen: (Long, String) -> Unit, onNew: () -> Unit, onSpam: () -> Unit, onSettings: () -> Unit) {
+fun ConversationsScreen(onOpen: (Long, String) -> Unit, onNew: () -> Unit, onSpam: () -> Unit, onBlocked: () -> Unit, onSettings: () -> Unit) {
     val vm: ConversationsViewModel = viewModel()
     val snap by vm.snapshot.collectAsStateWithLifecycle()
     val s by vm.settings.collectAsStateWithLifecycle()
@@ -143,6 +145,15 @@ fun ConversationsScreen(onOpen: (Long, String) -> Unit, onNew: () -> Unit, onSpa
                     trailingContent = { Text(snap.spam.size.toString(), style = MaterialTheme.typography.labelLarge) },
                 )
             }
+            if (!searching && snap.blocked.isNotEmpty()) item(key = "blocked") {
+                ListItem(
+                    modifier = Modifier.clickable(onClick = onBlocked),
+                    leadingContent = { Icon(Icons.Outlined.Block, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 12.dp)) },
+                    headlineContent = { Text("Чёрный список") },
+                    supportingContent = { Text("Без уведомлений") },
+                    trailingContent = { Text(snap.blocked.size.toString(), style = MaterialTheme.typography.labelLarge) },
+                )
+            }
             items(list, key = { it.threadId }) { c -> ConversationRow(c, s, Modifier.animateItem()) { onOpen(c.threadId, c.address) } }
             if (snap.loaded && list.isEmpty()) item(key = "empty") {
                 Column(Modifier.fillMaxWidth().padding(top = 96.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -169,15 +180,20 @@ private fun ConversationRow(c: Conversation, s: AppSettings, modifier: Modifier 
         c.title != null -> c.last.sender.display + ": "
         else -> ""
     }
-    // Долгое нажатие — закрепить чат вверху списка.
+    // Долгое нажатие — закрепить чат вверху списка или отправить в чёрный список.
     Box(modifier) {
     DropdownMenu(menu, { menu = false }) {
         DropdownMenuItem(text = { Text(if (pinned) "Открепить" else "Закрепить вверху") }, leadingIcon = { Icon(Icons.Outlined.PushPin, null) }, onClick = {
             menu = false; Graph.scope.launch { Graph.settings.update { it.copy(pinned = Pins.toggle(it.pinned, Senders.prefKey(c.address))) } }
         })
+        if (!Alerts.isOfficial(c.address)) DropdownMenuItem(
+            text = { Text(if (c.sender.allSpam) "Убрать из чёрного списка" else "В чёрный список") },
+            leadingIcon = { Icon(Icons.Outlined.Block, null) },
+            onClick = { menu = false; Graph.scope.launch { Graph.repo.setSender(c.address, false, !c.sender.allSpam) } },
+        )
     }
     ListItem(
-        modifier = Modifier.combinedClickable(onClick = onClick, onLongClickLabel = if (Pins.canPin(c)) "Закрепить или открепить" else null,
+        modifier = Modifier.combinedClickable(onClick = onClick, onLongClickLabel = if (Pins.canPin(c)) "Меню чата" else null,
             onLongClick = if (Pins.canPin(c)) { { menu = true } } else null).padding(vertical = if (s.compactList) 0.dp else 2.dp),
         leadingContent = if (s.showAvatars) { { Avatar(c.sender, if (s.compactList) 40.dp else 52.dp) } } else null,
         headlineContent = {

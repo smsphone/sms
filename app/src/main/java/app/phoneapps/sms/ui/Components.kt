@@ -196,7 +196,7 @@ fun senderFacts(s: SenderInfo): List<Pair<String, String>> = buildList {
     s.lookalikeOf?.let { add("Похоже на" to it) }
     if (s.bank == null && s.lookalikeOf == null && s.contactName == null) add("Реестр банков" to "не найден")
     if (s.userTrusted) add("Ваше правило" to "мой банк")
-    if (s.allSpam) add("Ваше правило" to "всё от отправителя в спам")
+    if (s.allSpam) add("Ваше правило" to "в чёрном списке")
 }
 
 @Composable

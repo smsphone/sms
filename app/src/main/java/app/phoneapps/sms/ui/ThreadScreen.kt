@@ -204,9 +204,9 @@ fun ThreadScreen(threadId: Long, addressArg: String, initialText: String, autoRe
                             leadingIcon = { Icon(Icons.Outlined.AccountBalance, null) },
                             onClick = { menu = false; Graph.scope.launch { Graph.repo.setSender(address, !trusted, false) } },
                         )
-                        // Оповещения РСЧС и МЧС в спам не уходят: правило для них не действует, поэтому и не предлагаем.
+                        // Оповещения РСЧС и МЧС не прячутся: чёрный список на них не действует, поэтому и не предлагаем.
                         if (!app.phoneapps.sms.smart.Alerts.isOfficial(address)) DropdownMenuItem(
-                            text = { Text(if (allSpam) "Не считать отправителя спамом" else "Всё от отправителя — в спам") },
+                            text = { Text(if (allSpam) "Убрать из чёрного списка" else "В чёрный список") },
                             leadingIcon = { Icon(Icons.Outlined.Block, null) },
                             onClick = { menu = false; Graph.scope.launch { Graph.repo.setSender(address, false, !allSpam) } },
                         )
@@ -311,7 +311,7 @@ private fun HiddenRow(item: Item, onShow: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Outlined.Report, null, tint = MaterialTheme.colorScheme.outline, modifier = Modifier.size(16.dp))
         Spacer(Modifier.width(6.dp))
-        Text("Реклама скрыта · " + Fmt.time(item.msg.date), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
+        Text((if (item.sender.allSpam) "Чёрный список" else "Реклама скрыта") + " · " + Fmt.time(item.msg.date), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
         TextButton(onClick = onShow) { Text("Показать") }
     }
 }
@@ -368,7 +368,7 @@ private fun Bubble(item: Item, s: AppSettings, onCall: (String) -> Unit, showSen
                     menu = false; copy(ctx, m.body, sensitive = item.verdict.code != null)
                 })
                 if (m.incoming && item.verdict.cls != MsgClass.ALERT) {
-                    if (item.verdict.hidden) DropdownMenuItem(text = { Text("Не спам") }, leadingIcon = { Icon(Icons.Outlined.Restore, null) }, onClick = {
+                    if (item.verdict.hidden) DropdownMenuItem(text = { Text(if (item.sender.allSpam) "Показывать в чате" else "Не спам") }, leadingIcon = { Icon(Icons.Outlined.Restore, null) }, onClick = {
                         menu = false; Graph.scope.launch { Graph.repo.setHidden(m.id, false) }
                     }) else DropdownMenuItem(text = { Text("Это спам") }, leadingIcon = { Icon(Icons.Outlined.Report, null) }, onClick = {
                         menu = false; Graph.scope.launch { Graph.repo.setHidden(m.id, true) }

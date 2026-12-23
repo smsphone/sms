@@ -180,11 +180,13 @@ class SmsRepository(
             val unread = list.count { it.msg.incoming && !it.msg.read && !it.verdict.hidden }
             val addr = list.firstOrNull { it.msg.address.isNotBlank() }?.msg?.address ?: ""
             val members = list.firstNotNullOfOrNull { it.msg.mms?.members }
+            // Чат из чёрного списка не держим в общем списке из-за одних своих ответов: он открывается из папки «Чёрный список».
+            if (members == null && senders[addr]?.allSpam == true && list.none { it.msg.incoming && !it.verdict.hidden }) continue
             conversations += Conversation(tid, addr, visible, unread, senders[addr] ?: identify(addr, prefs), members?.let { groupTitle(it, prefs) })
         }
-        val spam = all.filter { it.verdict.hidden }
+        val (blocked, spam) = all.filter { it.verdict.hidden }.partition { it.sender.allSpam }
         val threads = byThread.mapValues { (_, v) -> v.asReversed().toList() }
-        Snapshot(true, conversations, spam, threads)
+        Snapshot(true, conversations, spam, threads, blocked, prefs.filterValues { it.allSpam }.keys)
     }
 
     suspend fun markRead(threadId: Long) = withContext(Dispatchers.IO) {

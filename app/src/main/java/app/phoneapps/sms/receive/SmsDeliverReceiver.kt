@@ -10,6 +10,7 @@ import android.provider.Telephony.Sms
 import app.phoneapps.sms.Graph
 import app.phoneapps.sms.notify.Notifier
 import app.phoneapps.sms.smart.Alerts
+import app.phoneapps.sms.smart.Blacklist
 import app.phoneapps.sms.smart.Classifier
 import app.phoneapps.sms.smart.SenderInfo
 import app.phoneapps.sms.smart.Senders
@@ -76,12 +77,13 @@ class SmsDeliverReceiver : BroadcastReceiver() {
         val s = Graph.settings.current()
         val sender = repo.identify(address)
         val verdict = repo.verdict(id, body, sender, s, Graph.store.overrides())
-        if ((alerted || threadId != Graph.openThread) && (!verdict.hidden || s.notifySpam)) {
+        if ((alerted || threadId != Graph.openThread) && Blacklist.notifies(verdict, sender, s.notifySpam)) {
             Notifier.notifyThread(ctx, threadId, sender, s, quiet = alerted,
                 late = if (verdict.urgent) Alerts.delay(sentAt, System.currentTimeMillis()) else null)
         }
         repo.requestRefresh()
         // На компьютер, если он подключён (Настройки → Компьютер) и такие SMS выбраны.
-        app.phoneapps.sms.pc.PcEvents.sms(address, body, sentAt.takeIf { it > 0 } ?: System.currentTimeMillis(), sender, verdict)
+        // Чёрный список и там не напоминает о себе: в переписке на ПК такие SMS видны, если включён «Спам».
+        if (Blacklist.notifies(verdict, sender, true)) app.phoneapps.sms.pc.PcEvents.sms(address, body, sentAt.takeIf { it > 0 } ?: System.currentTimeMillis(), sender, verdict)
     }
 }

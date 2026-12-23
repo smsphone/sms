@@ -38,6 +38,7 @@ import androidx.navigation.navArgument
 import app.phoneapps.sms.notify.Notifier
 import app.phoneapps.sms.receive.NotificationActionReceiver
 import app.phoneapps.sms.smart.Senders
+import app.phoneapps.sms.ui.BlockedScreen
 import app.phoneapps.sms.ui.ConversationsScreen
 import app.phoneapps.sms.ui.NewMessageScreen
 import app.phoneapps.sms.ui.OnboardingScreen
@@ -146,6 +147,7 @@ private fun AppNav(incoming: MutableStateFlow<Intent?>) {
                 onOpen = { t, a -> nav.navigate(threadRoute(t, a)) },
                 onNew = { nav.navigate("new") },
                 onSpam = { nav.navigate("spam") },
+                onBlocked = { nav.navigate("blocked") },
                 onSettings = { nav.navigate("settings") },
             )
         }
@@ -171,7 +173,8 @@ private fun AppNav(incoming: MutableStateFlow<Intent?>) {
             )
         }
         composable("spam") { SpamScreen(onBack = { nav.popBackStack() }, onOpen = { t, a -> nav.navigate(threadRoute(t, a)) }) }
-        composable("settings") { SettingsScreen(onBack = { nav.popBackStack() }, onPc = { nav.navigate("settings/pc") }, onUpdates = { nav.navigate("settings/updates") }) }
+        composable("blocked") { BlockedScreen(onBack = { nav.popBackStack() }, onOpen = { t, a -> nav.navigate(threadRoute(t, a)) }) }
+        composable("settings") { SettingsScreen(onBack = { nav.popBackStack() }, onBlocked = { nav.navigate("blocked") }, onPc = { nav.navigate("settings/pc") }, onUpdates = { nav.navigate("settings/updates") }) }
         composable("settings/pc") { app.phoneapps.sms.pc.PcScreen(onBack = { nav.popBackStack() }) }
         composable("settings/updates") { app.phoneapps.sms.update.UpdatesScreen(onBack = { nav.popBackStack() }) }
     }

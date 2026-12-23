@@ -3,7 +3,7 @@ package app.phoneapps.sms.smart
 enum class MsgClass(val label: String) {
     OTP("Код"), OPERATION("Операция"), SECURITY("Безопасность"), AD("Реклама"),
     PERSONAL("Личное"), SERVICE("Уведомление"), NONE(""),
-    /** РСЧС и МЧС: не прячется никогда, даже по правилу «всё в спам» (см. Alerts). */
+    /** РСЧС и МЧС: не прячется никогда, даже по чёрному списку (см. Alerts). */
     ALERT("Оповещение")
 }
 

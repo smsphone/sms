@@ -87,7 +87,7 @@ import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(onBack: () -> Unit, onPc: () -> Unit, onUpdates: () -> Unit) {
+fun SettingsScreen(onBack: () -> Unit, onBlocked: () -> Unit, onPc: () -> Unit, onUpdates: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val s = Graph.settingsState.collectAsStateWithLifecycle().value ?: AppSettings()
@@ -165,7 +165,15 @@ fun SettingsScreen(onBack: () -> Unit, onPc: () -> Unit, onUpdates: () -> Unit) 
 
             item { Header("Умная защита") }
             item { SwitchRow("Фильтр рекламы", "Реклама уходит в «Спам». Коды, операции и сообщения безопасности не скрываются никогда", s.filterEnabled) { v -> set { it.copy(filterEnabled = v) } } }
-            item { SwitchRow("Уведомлять о спаме", "Тихие уведомления для скрытых сообщений", s.notifySpam) { v -> set { it.copy(notifySpam = v) } } }
+            item { SwitchRow("Уведомлять о спаме", "Тихие уведомления для скрытых сообщений, кроме чёрного списка", s.notifySpam) { v -> set { it.copy(notifySpam = v) } } }
+            item {
+                val snap by Graph.repo.state.collectAsStateWithLifecycle()
+                ListItem(
+                    modifier = Modifier.clickable(onClick = onBlocked),
+                    headlineContent = { Text("Чёрный список") },
+                    supportingContent = { Text(if (snap.blockedKeys.isEmpty()) "Отправители, чьи SMS приходят без уведомлений в отдельную папку" else "Отправителей: ${snap.blockedKeys.size}") },
+                )
+            }
             item { SwitchRow("Метки банков", "Значок у известных отправителей банков и предупреждение о похожих именах", s.bankBadges) { v -> set { it.copy(bankBadges = v) } } }
             item { SwitchRow("Предупреждения", "Ссылки, просьбы назвать код, «перезвоните по номеру», «безопасный счёт»", s.riskWarnings) { v -> set { it.copy(riskWarnings = v) } } }
             item { SwitchRow("Кнопка «Копировать код»", "В уведомлении и в чате", s.otpCopyAction) { v -> set { it.copy(otpCopyAction = v) } } }
