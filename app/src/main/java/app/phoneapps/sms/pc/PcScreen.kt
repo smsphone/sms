@@ -273,7 +273,13 @@ fun PcScreen(onBack: () -> Unit) {
                     pairJob = scope.launch {
                         val e = PcLink.confirmPair(p, setup.takeIf { p.needsSetup }) { waitingApproval = true }
                         confirming = false; pairing = null; waitingApproval = false
-                        if (e == null) { pendingVpn?.let { PcLink.setVpnUrl(it) }; msg = "Подключено. Теперь войдите в браузере."; PcLink.hello(); login = true }
+                        if (e == null) {
+                            pendingVpn?.let { PcLink.setVpnUrl(it) }
+                            // Код браузера спрашиваем сами только у первого телефона: у следующих на странице обычно уже вошли.
+                            msg = if (p.needsSetup) "Подключено. Теперь войдите в браузере."
+                                else "Подключено. Новые SMS с этого телефона появятся на странице. Чтобы войти ещё в одном браузере, нажмите «Войти в браузере»."
+                            PcLink.hello(); login = p.needsSetup
+                        }
                         else msg = e
                     }
                 }) { Text("Коды совпадают") }
@@ -292,7 +298,7 @@ fun PcScreen(onBack: () -> Unit) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val w = who
                     if (w == null) {
-                        Text("Откройте страницу сервера на компьютере, нажмите «Войти» и введите код с её экрана.")
+                        Text("Откройте страницу сервера в браузере и введите шесть цифр с неё. По SMS код не приходит. Если страница уже показывает сообщения, вы вошли и код не нужен.")
                         OutlinedTextField(code, { code = it.filter(Char::isDigit).take(6); err = null }, singleLine = true, label = { Text("Код из 6 цифр") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), isError = err != null,
                             supportingText = err?.let { e -> { Text(e) } })

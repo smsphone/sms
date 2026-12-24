@@ -330,7 +330,7 @@ object PcLink {
         e.message?.contains("EPERM") == true || (::app.isInitialized && !networkAllowed(app)) -> NO_NETWORK
         e is java.net.ConnectException || e is java.net.SocketTimeoutException || e is java.net.NoRouteToHostException -> "Сервер недоступен (нет связи с домашней сетью или VPN)"
         e is java.net.UnknownHostException -> "Имя сервера не найдено"
-        e is javax.net.ssl.SSLException -> "Не удалось установить HTTPS-соединение: сертификат сервера не принят"
+        e is javax.net.ssl.SSLException -> "Сертификат сервера не принят. Для сервера в домашней сети введите адрес без https, например 192.168.0.10:8790: приложение само шифрует всё, что отправляет"
         // Испорченный ответ: в сообщении исключения может быть кусок ответа — не показываем его.
         e is BadResponse || e is org.json.JSONException || e is java.security.GeneralSecurityException || e is IllegalArgumentException -> BAD_RESPONSE
         else -> e.message ?: e.javaClass.simpleName

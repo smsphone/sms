@@ -19,8 +19,11 @@ internal object PcMirror {
     const val CODE_HIDDEN = "Код скрыт: выключено в настройках"
     const val SPAM_HIDDEN = "Спам скрыт: выключено в настройках"
 
-    /** Что скрыто в зеркале: при смене индекс выгрузки не годится, переписка выгружается заново. */
-    fun view(p: PcPrefs): String = "codes=${p.codes};spam=${p.spam}"
+    /**
+     * Что скрыто в зеркале и какой версией размечено: при смене индекс выгрузки не годится, переписка выгружается заново.
+     * Версия нужна потому, что новый фильтр может иначе оценить старые SMS, а сами SMS при этом не меняются.
+     */
+    fun view(p: PcPrefs, version: Int = app.phoneapps.sms.BuildConfig.VERSION_CODE): String = "codes=${p.codes};spam=${p.spam};v=$version"
 
     fun typeName(t: Int) = when (t) {
         Sms.MESSAGE_TYPE_INBOX -> "in"; Sms.MESSAGE_TYPE_SENT -> "out"; Sms.MESSAGE_TYPE_OUTBOX -> "outbox"

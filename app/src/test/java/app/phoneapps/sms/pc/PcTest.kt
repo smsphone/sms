@@ -36,6 +36,19 @@ class PcTest {
         assertThrows(IllegalStateException::class.java) { PcAddress.checkResolved("http://example.com", lan) }
     }
 
+    /** После обновления приложения переписка выгружается заново: новый фильтр мог иначе оценить старые SMS. */
+    @Test fun mirrorViewDependsOnVersion() {
+        val p = PcPrefs()
+        assertEquals(PcMirror.view(p, 30), PcMirror.view(p, 30))
+        assertNotEquals(PcMirror.view(p, 30), PcMirror.view(p, 31))
+        assertNotEquals(PcMirror.view(p, 30), PcMirror.view(p.copy(spam = !p.spam), 30))
+    }
+
+    /** Свой сертификат домашнего сервера телефон не принимает: подсказываем адрес без https. */
+    @Test fun certificateErrorSuggestsPlainAddress() {
+        assertTrue(PcLink.netError(javax.net.ssl.SSLHandshakeException("x")).contains("без https"))
+    }
+
     /** S4: «Позвонить с ПК» — только обычный номер, без USSD и MMI. */
     @Test fun dialable() {
         assertEquals("+70000000101", Dialer.dialable("+7 (000) 000-01-01"))
