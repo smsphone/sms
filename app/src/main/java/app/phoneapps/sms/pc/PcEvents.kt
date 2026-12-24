@@ -16,7 +16,8 @@ object PcEvents {
     /** Метка для компьютера: bank | code | spam | personal | service. */
     fun tag(v: Verdict, s: SenderInfo): String? = when {
         v.cls == MsgClass.OTP -> "code"
-        v.hidden || v.cls == MsgClass.AD -> "spam"
+        // «Не спам», нажатое пользователем, сильнее фильтра: реклама с такой отметкой видна и на компьютере.
+        v.hidden || (v.cls == MsgClass.AD && !v.userSet) -> "spam"
         s.bank != null || s.official != null -> "bank"
         v.cls == MsgClass.PERSONAL || s.contactName != null -> "personal"
         v.cls == MsgClass.OPERATION || v.cls == MsgClass.SECURITY || v.cls == MsgClass.SERVICE || v.cls == MsgClass.ALERT -> "service"

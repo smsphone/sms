@@ -4,7 +4,9 @@ import android.content.Context
 import android.provider.Telephony.Sms
 import app.phoneapps.sms.Graph
 import app.phoneapps.sms.data.Msg
+import app.phoneapps.sms.data.SenderPref
 import app.phoneapps.sms.smart.SenderInfo
+import app.phoneapps.sms.smart.Senders
 import app.phoneapps.sms.smart.Verdict
 import org.json.JSONArray
 import org.json.JSONObject
@@ -30,11 +32,29 @@ internal object PcMirror {
         Sms.MESSAGE_TYPE_FAILED -> "failed"; Sms.MESSAGE_TYPE_QUEUED -> "queued"; else -> "out"
     }
 
-    /** Краткий индекс для поиска изменений: mid → «прочитано|тип». */
+    /**
+     * Решение пользователя о входящем SMS для индекса: отметка «спам / не спам» и правило отправителя. Без решений — пусто.
+     * Сами SMS при этом не меняются, поэтому без этой части старые сообщения не выгрузились бы с новой оценкой.
+     */
+    fun mark(hidden: Boolean?, pref: SenderPref?): String {
+        val m = when (hidden) { true -> "h"; false -> "s"; null -> "" } +
+            (if (pref?.trusted == true) "t" else "") + (if (pref?.allSpam == true) "b" else "")
+        return if (m.isEmpty()) "" else "|$m"
+    }
+
+    /** Краткий индекс для поиска изменений: mid → «прочитано|тип» и решение пользователя, если оно есть (см. mark). */
     fun brief(ctx: Context): Map<String, String> {
         val out = HashMap<String, String>()
-        ctx.contentResolver.query(Sms.CONTENT_URI, arrayOf(Sms._ID, Sms.READ, Sms.TYPE), NOT_DRAFT, null, null)?.use { r ->
-            while (r.moveToNext()) out[r.getLong(0).toString()] = r.getInt(1).toString() + "|" + typeName(r.getInt(2))
+        val overrides = Graph.store.overrides()
+        val prefs = Graph.store.senderPrefs()
+        val rules = HashMap<String, SenderPref?>()
+        ctx.contentResolver.query(Sms.CONTENT_URI, arrayOf(Sms._ID, Sms.READ, Sms.TYPE, Sms.ADDRESS), NOT_DRAFT, null, null)?.use { r ->
+            while (r.moveToNext()) {
+                val id = r.getLong(0); val type = r.getInt(2); val address = r.getString(3) ?: ""
+                val mark = if (type != Sms.MESSAGE_TYPE_INBOX) "" else
+                    mark(overrides[id], if (prefs.isEmpty()) null else rules.getOrPut(address) { prefs[Senders.prefKey(address)] })
+                out[id.toString()] = r.getInt(1).toString() + "|" + typeName(type) + mark
+            }
         }
         return out
     }

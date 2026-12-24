@@ -44,6 +44,26 @@ class PcTest {
         assertNotEquals(PcMirror.view(p, 30), PcMirror.view(p.copy(spam = !p.spam), 30))
     }
 
+    /** «Не спам», «В спам», доверие и чёрный список меняют запись индекса: старое SMS выгрузится с новой оценкой. */
+    @Test fun marksChangeIndex() {
+        fun pref(trusted: Boolean, allSpam: Boolean) = app.phoneapps.sms.data.SenderPref(trusted, allSpam)
+        assertEquals("", PcMirror.mark(null, null))
+        assertEquals("", PcMirror.mark(null, pref(false, false)))
+        val all = listOf(PcMirror.mark(null, null), PcMirror.mark(true, null), PcMirror.mark(false, null),
+            PcMirror.mark(null, pref(true, false)), PcMirror.mark(null, pref(false, true)), PcMirror.mark(false, pref(false, true)))
+        assertEquals(all.size, all.toSet().size)
+    }
+
+    /** «Не спам» снимает метку спама и на компьютере, хотя фильтр считает SMS рекламой. */
+    @Test fun notSpamMarkWinsOnComputer() {
+        val s = app.phoneapps.sms.smart.SenderInfo("Shop", app.phoneapps.sms.smart.Senders.Kind.ALPHA, null, null, null, null, false, false)
+        val ad = app.phoneapps.sms.smart.Verdict(app.phoneapps.sms.smart.MsgClass.AD, true, emptyList(), null, emptyList())
+        assertEquals("spam", PcEvents.tag(ad, s))
+        assertEquals("spam", PcEvents.tag(ad.copy(hidden = false), s))
+        assertNull(PcEvents.tag(ad.copy(hidden = false, userSet = true), s))
+        assertEquals("spam", PcEvents.tag(ad.copy(hidden = true, userSet = true), s))
+    }
+
     /** Свой сертификат домашнего сервера телефон не принимает: подсказываем адрес без https. */
     @Test fun certificateErrorSuggestsPlainAddress() {
         assertTrue(PcLink.netError(javax.net.ssl.SSLHandshakeException("x")).contains("без https"))

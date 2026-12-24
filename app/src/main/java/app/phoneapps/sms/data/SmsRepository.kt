@@ -27,6 +27,7 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.debounce
@@ -56,6 +57,9 @@ class SmsRepository(
 ) {
     /** Свои изменения, которых провайдер не видит: решения пользователя (LocalStore), смена роли, отправка. */
     private val trigger = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    /** Те же сигналы для связи с компьютером: отметки «спам / не спам» и правила отправителей надо выгрузить на сервер. */
+    val refreshes: SharedFlow<Unit> = trigger
 
     /**
      * Снимок для экранов. Пока на него подписаны, наблюдатель за SMS/MMS включён и список пересобирается сам
