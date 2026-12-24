@@ -33,6 +33,8 @@ data class Verdict(
 object Classifier {
     private const val NL = "(?<![\\p{L}\\p{N}])" // начало слова для кириллицы и латиницы
     private const val NR = "(?![\\p{L}])"           // конец слова
+    /** Займ, но не глагол «займёт 5 минут», «займите очередь» (ё к этому времени уже е). */
+    private const val LOAN = "(займ(?!ет|ут|ите|ем|ешь|ись)|заем)"
     private fun rx(p: String) = Regex(p, RegexOption.IGNORE_CASE)
 
     // --- Коды ---
@@ -62,7 +64,7 @@ object Classifier {
     private val adStrong = listOf("реклама", "erid", "промокод", "предодобр", "отписат", "отказаться от рассылки", "стоп на ")
     private val adStrongAnywhere = listOf("розыгрыш") // «мегарозыгрыш»
     private val adNormal = listOf(
-        "кредит", "займ", "заем", "заём", "ипотек", "ставк", "кэшбэк", "кешбэк", "cashback", "акци", "скидк",
+        "кредит", "ипотек", "ставк", "кэшбэк", "кешбэк", "cashback", "акци", "скидк",
         "распродаж", "выгодн", "предложени", "подарок", "подарк", "бонус", "оформите", "оформить", "успейте",
         "только сегодня", "специальн", "персональн", "бесплатн", "переходите", "подробнее", "узнайте",
         "получите", "получайте", "приглаша", "выиграй", "лимит", "вклад", "доходност", "страховк", "без процентов",
@@ -77,7 +79,8 @@ object Classifier {
     )
     private val adAnywhere = listOf("скидк", "акци") // «мегаскидки», «суперакция»
     private val adRx = (adStrong + adNormal).associateWith { rx(NL + Regex.escape(it)) } +
-        (adStrongAnywhere + adAnywhere).associateWith { rx(Regex.escape(it)) }
+        (adStrongAnywhere + adAnywhere).associateWith { rx(Regex.escape(it)) } +
+        ("займ" to rx("${NL}(микро)?$LOAN"))
     private val strongSet = (adStrong + adStrongAnywhere).toSet()
     /** «−500 ₽», «-20%»: скидка в тексте. */
     private val discount = Regex("(?<![\\p{L}\\p{N}])[-−–]\\s?\\d+\\s?(₽|%|руб)")
@@ -92,7 +95,40 @@ object Classifier {
      * Сводный список примеров — ClassifierCorpusTest.
      */
     /** Займ или кредит «одобрен», «без отказа», «без проверок». Вопрос («Твой кредит одобрен?») — не предложение. */
-    private val loanOffer = rx("(одобрен\\S*[^.!?\\n]{0,25}${NL}(микро)?(займ|заем|заём|кредит)(?!\\S*\\s*\\?)|${NL}(микро)?(займ|заем|заём|кредит)\\S*[^.!?\\n]{0,25}одобрен(?!\\S*\\s*\\?)|${NL}без (отказа|проверок)${NR})")
+    private val loanOffer = rx("(одобрен\\S*[^.!?\\n]{0,25}${NL}(микро)?(${LOAN}|кредит)(?!\\S*\\s*\\?)|${NL}(микро)?(${LOAN}|кредит)\\S*[^.!?\\n]{0,25}одобрен(?!\\S*\\s*\\?)|${NL}без (отказа|проверок)${NR})")
+    /** «Заём до 25 000 ₽ готов к выплате»: то же обещание другими словами. */
+    private val loanReady = rx("${NL}(микро)?${LOAN}[^.!?\\n]{0,40}${NL}готов\\S*\\s+к\\s+(выплат|выдач|перевод|получени)")
+    /** Призыв взять займ: «выгодный займ», «получите займ», «забрать займ». Прячет только вместе со ссылкой (см. loanSpam). */
+    private val loanPush = rx("(${NL}(микро)?${LOAN}[^.!?\\n]{0,40}${NL}(одобр(ен|им|ил|ят)|доступ|бесплатн|получите|получи${NR}|забер|забра|оформи)|${NL}(одобр(ен|им|ил|ят)|доступ|выгодн|первый|получите|получи${NR}|забер|забра|оформи)[^.!?\\n]{0,40}${NL}(микро)?${LOAN})")
+    /**
+     * Обещание денег без слова «займ»: «деньги уже ждут перевода 59750₽», «перевести готовы 59 900 руб на вашу карту»,
+     * «перевод 24 500 ₽ ожидает подтверждения. Получить на карту», «одобрено. Укажите реквизиты перевода», «вам одобрили
+     * до 30 000 руб. на карту». Только со ссылкой, от буквенного имени не из справочников (см. loanSpam).
+     */
+    private val moneyLure = rx(
+        "(${NL}(деньги|средства)${NR}[^.!?\\n]{0,20}${NL}(ждут|ожидают|готовы)[^.!?\\n]{0,15}${NL}(перевод|выплат|выдач|получени|зачислени)" +
+            "|${NL}(перевести|выдать|зачислить|перечислить)\\s+готовы|${NL}готовы\\s+(перевести|выдать|зачислить|перечислить)" +
+            "|${NL}перевод\\S*\\s+(на\\s+)?\\d[^.!?\\n]{0,20}${NL}(ожидает|ждет)[^\\n]{0,40}${NL}(получить|получите|забрать|заберите)" +
+            "|${NL}одобр(ено|или|им)${NR}[^\\n]{0,40}(${NL}реквизит|${NL}на (вашу )?карту))",
+    )
+    /** Деньги, которых человек и правда ждёт: возврат, страховая, пособие, зарплата, продажа. Это не приманка. */
+    private val dueMoney = rx("${NL}(возвра|вернем|верн[ую]|компенсац|страхов|полис|пособи|субсиди|вычет|налог|больничн|зарплат|аванс|стипенди|пенси|выплат\\S* по|заявлени|обращени|покупател|заказ|сделк)")
+    /** Обслуживание уже взятого займа: платёж, срок, погашение, выдача. Это не реклама, даже со ссылкой. */
+    private val loanService = rx("${NL}(погаш|погас|просроч|задолж|долг|выдан|перечислен|зачислен|списан|оплат|платеж|возврат|верните|внесите)")
+
+    // --- Заказы ---
+    /**
+     * Что случилось с заказом: «не принял заказ», «заказ задерживается», «доставка задерживается». Такое сообщение
+     * показываем, даже если к нему приписали скидку в утешение. Призывы («оформите заказ», «скидка на новый заказ») — не статус.
+     */
+    private val orderStatus = rx(
+        "(${NL}заказ(а|у|ы|ов)?${NR}[^.!?\\n]{0,30}${NL}(принят[аоы]?${NR}|не принял|подтвержден|оформлен[аоы]?${NR}|создан[аоы]?${NR}|собран[аоы]?${NR}|собирают|готов[аоы]?${NR}|отмен[её]н|отклон[её]н|доставлен[аоы]?${NR}|передан[аоы]?${NR}|отправлен[аоы]?${NR}|получен[аоы]?${NR}|в пути|у курьера|задержива|ожидает|прибыл|едет)" +
+            "|${NL}(принял|подтвердил|отменил|отклонил|собрал|передал|доставил)[аи]?${NR}[^.!?\\n]{0,20}${NL}заказ" +
+            "|${NL}доставка\\s+(задержива|отмен|перенес)" +
+            "|(^|[.!?:\\]]|${NL}у вас|${NL}вам|${NL}поступил|${NL}пришел)\\s*новый заказ${NR}(?!\\s+(со скидк|в подарок|с выгод)))",
+    )
+    /** Законная пометка рекламы: с ней статус заказа не спасает. */
+    private val adMark = rx("(${NL}реклама${NR}|${NL}erid)")
     /** Казино и «фриспины». */
     private val casino = rx("(${NL}казино|фриспин|free\\s?spin|без депозита)")
     /** «Вы выиграли …» (на «вы»). */
@@ -114,8 +150,8 @@ object Classifier {
     private val cta = rx("(${NL}(переходите|перейдите|активируйте|оформите|успейте)${NR}|${NL}только сегодня${NR}|${NL}забирайте\\s+бонус)")
 
     // --- Риски ---
-    private val linkRx = rx("(https?://[^\\s]+|www\\.[^\\s]+|(?<![@\\w.])[a-z0-9][a-z0-9.-]{0,60}\\.(ru|рф|su|com|net|org|info|online|site|xyz|top|me|io|app|pro|club|link|ly|cc|shop|store|website|space|biz|live|click|example)(/[^\\s]*)?)")
-    private val shorteners = setOf("clck.ru", "bit.ly", "tinyurl.com", "vk.cc", "goo.su", "cutt.ly", "is.gd", "t.ly", "rebrand.ly", "u.to", "onpoc.ru", "mrktlg.com", "ya.cc")
+    private val linkRx = rx("(https?://[^\\s]+|www\\.[^\\s]+|(?<![@\\w.])[a-z0-9][a-z0-9.-]{0,60}\\.(ru|рф|su|com|net|org|info|online|site|xyz|top|me|io|app|pro|club|link|ly|cc|shop|store|website|space|biz|live|click|example|si(?![a-z0-9]))(/[^\\s]*)?)")
+    private val shorteners = setOf("clck.ru", "bit.ly", "tinyurl.com", "vk.cc", "goo.su", "cutt.ly", "is.gd", "t.ly", "rebrand.ly", "u.to", "onpoc.ru", "mrktlg.com", "ya.cc", "lts.si")
     private val phoneRx = Regex("(\\+7|8)[\\s(-]*\\d{3}[\\s)-]*\\d{3}[\\s-]*\\d{2}[\\s-]*\\d{2}")
     private val callVerb = rx("(позвоните|перезвоните|звоните|свяжитесь|наберите|обратитесь)")
     private val codeReq = rx("(?<!не )(?<!никому не )(сообщите|назовите|продиктуйте|скажите|отправьте|перешлите|введите на сайте)[^.\\n]{0,25}(код|пароль|cvv|cvc|данные карты)")
@@ -156,7 +192,7 @@ object Classifier {
             strangerLink = hosts.isNotEmpty()
             val shortLink = hosts.any { h -> h in shorteners || h.split('.').takeLast(2).joinToString(".") in shorteners }
             val sum = money.containsMatchIn(t) || percent.containsMatchIn(t) || t.contains("без %")
-            val lure = loanOffer.containsMatchIn(t) || casino.containsMatchIn(t) || wonFormal.containsMatchIn(t) ||
+            val lure = loanOffer.containsMatchIn(t) || loanReady.containsMatchIn(t) || (shortLink && loanPush.containsMatchIn(t)) || casino.containsMatchIn(t) || wonFormal.containsMatchIn(t) ||
                 (shortLink && wonInformal.containsMatchIn(t)) || dutyOffer.containsMatchIn(t) ||
                 (sum && feeDemand.containsMatchIn(t) && feeWord.containsMatchIn(t)) ||
                 ((sum || promoCode.containsMatchIn(t)) && cta.containsMatchIn(t))
@@ -181,17 +217,24 @@ object Classifier {
         // и операцию с остатком или картой не прячем, даже с рекламным хвостом («… Реклама»).
         // Без пометки «Реклама» сообщение о безопасности тоже не прячем, сколько бы в нём ни было «подробнее».
         val trusted = sender.isBank && sender.lookalikeOf == null
+        // Имя вместо номера: займ навязывают вместе со ссылкой. Проверяем до «Операции»: «Одобрен перевод займа 35000р» — не перевод.
+        val loanSpam = !trusted && !stranger && sender.contactName == null && linkRx.containsMatchIn(t) &&
+            (loanReady.containsMatchIn(t) || loanPush.containsMatchIn(t) ||
+                (sender.org == null && moneyLure.containsMatchIn(t) && !dueMoney.containsMatchIn(t))) && !loanService.containsMatchIn(t)
+        // Статус заказа важнее приписанной скидки. Незнакомому номеру поблажки нет: у него свой порог (phoneOffer).
+        val order = !stranger && sender.lookalikeOf == null && !loanSpam && orderStatus.containsMatchIn(t) && !adMark.containsMatchIn(t)
         val opEvidence = isOp && (opSecondary.containsMatchIn(t) || cardMask.containsMatchIn(t))
         val cls = when {
             code != null -> MsgClass.OTP
             trusted && opEvidence -> MsgClass.OPERATION
             trusted && isSec && !strong -> MsgClass.SECURITY
+            loanSpam -> { reasons += "займ"; reasons += "ссылка"; MsgClass.AD }
             // Незнакомый номер со ссылкой — не «Операция»: «оплатите доставку 150 р: …» — приманка, а не списание.
             isOp && !(stranger && strangerLink) && !(strong && ad >= 4) && !(ad >= 4 && !primary) -> MsgClass.OPERATION
             isSec && ad < 2 -> MsgClass.SECURITY
             // Об угрозе атаки предупреждают и другие (область, оператор): «пройдите в укрытие!» — не реклама. Со ссылкой — как обычно.
             Alerts.isThreat(t) && !linkRx.containsMatchIn(t) -> if (sender.kind == Senders.Kind.PHONE) MsgClass.PERSONAL else MsgClass.SERVICE
-            adEnough -> MsgClass.AD
+            adEnough && !order -> MsgClass.AD
             sender.kind == Senders.Kind.PHONE -> MsgClass.PERSONAL
             else -> MsgClass.SERVICE
         }

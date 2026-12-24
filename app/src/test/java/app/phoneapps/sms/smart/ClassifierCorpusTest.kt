@@ -13,6 +13,8 @@ import org.junit.Test
  * только с короткой ссылкой); «оплатите пошлину» (не «госпошлину»); таможенный сбор или доставка посылки с суммой и
  * «оплатите»; сумма или процент с узким рекламным призывом (переходите, оформите, успейте, только сегодня, забирайте бонус).
  * Вопрос «кредит одобрен?» — не предложение.
+ * Буквенное имя (не банк): займ со ссылкой прячется, даже если похож на операцию; платёж по взятому займу — нет.
+ * Статус заказа («не принял заказ», «задерживается») показывается даже с припиской о скидке, но не с пометкой «Реклама».
  * Без ссылки незнакомый номер не прячется никогда; со ссылкой он не бывает «Операцией» (у него карточка риска).
  */
 class ClassifierCorpusTest {
@@ -58,6 +60,9 @@ class ClassifierCorpusTest {
         Row(Who.UNKNOWN, "Сбор за хранение 200 р, оплатите на складе. Адрес: sklad.example/a", Want.SHOWN),
         Row(Who.UNKNOWN, "Твой кредит одобрен? Пришли ссылку на банк: bank.example/x. Нужно 5000 р", Want.SHOWN),
         Row(Who.UNKNOWN, "Жмите на ссылку, я подключил тебя к семейному плану, 300 р в месяц: plan.example/f", Want.SHOWN),
+
+        Row(Who.UNKNOWN, "Ваш заём до 25 000 ₽ готов к выплате. Забрать тут: lts.si/ab1cd", Want.HIDDEN, MsgClass.AD),
+        Row(Who.UNKNOWN, "Осталось пару шагов — получите займ на карту за 5 минут! lts.si/ab2cd", Want.HIDDEN, MsgClass.AD),
 
         // --- Решение 1 (последний разбор): без ссылки незнакомый номер не прячется. Раньше эти строки были «прятать». ---
         Row(Who.UNKNOWN, "Скидка 50% на всё, только сегодня!", Want.SHOWN),
@@ -112,6 +117,52 @@ class ClassifierCorpusTest {
         Row(Who.ALPHA, "У вас есть 500 ₽ на покупки в магазине!", Want.HIDDEN, MsgClass.AD),
         Row(Who.ALPHA, "7310 — введите, чтобы подтвердить вход. Никому не говорите", Want.SHOWN, MsgClass.OTP),
         Row(Who.ALPHA, "Ваш заказ доставлен в пункт выдачи", Want.SHOWN),
+        // Займы со ссылкой: прятать.
+        Row(Who.ALPHA, "Заём на карту 42140р одобрен. Получите за 5 мин v.zaim.example/0aBcD", Want.HIDDEN, MsgClass.AD),
+        Row(Who.ALPHA, "Выгодный займ на lts.si/ab3cd ООО МКК «Пример»! Оценивайте свои финансовые возможности и риски", Want.HIDDEN, MsgClass.AD),
+        Row(Who.ALPHA, "Осталось пару шагов — заполните заявку до конца и получите займ на карту за 5 минут! lts.si/ab4cd", Want.HIDDEN, MsgClass.AD),
+        Row(Who.ALPHA, "Ваш заём до 25 000 ₽ готов к выплате. Забрать тут: lts.si/ab5cd", Want.HIDDEN, MsgClass.AD, risk = true),
+        Row(Who.ALPHA, "Одобрен перевод займа 35000р 01.01.2026 07:44 z.zaim.example/05ab", Want.HIDDEN, MsgClass.AD),
+        Row(Who.ALPHA, "Ваш первый заём до 34,000 руб — бесплатно. o.zaim.example/0aJ", Want.HIDDEN, MsgClass.AD),
+        Row(Who.ALPHA, "Доступен заём - 39817р. Зачислим быстро r.zaim.example/0ap", Want.HIDDEN, MsgClass.AD),
+        Row(Who.ALPHA, "Гарантированно одобрим займ 5500₽! Заберите: zaim.example/r/21w", Want.HIDDEN, MsgClass.AD),
+        // Обещают деньги, но слова «займ» нет.
+        Row(Who.ALPHA, "Деньги уже ждут перевода 59750₽ n.dengi.example/09X", Want.HIDDEN, MsgClass.AD),
+        Row(Who.ALPHA, "Одобрено. Укажите реквизиты перевода средств o.dengi.example/01i", Want.HIDDEN, MsgClass.AD),
+        Row(Who.ALPHA, "Перевести готовы 59 900 руб на вашу карту s.dengi.example/05b", Want.HIDDEN, MsgClass.AD),
+        Row(Who.ALPHA, "💳 Перевод 24 500 ₽ ожидает подтверждения. Получить на карту: dengi.example/a1", Want.HIDDEN, MsgClass.AD),
+        Row(Who.ALPHA, "Вы просили – вам одобрили. До 30 000 руб. на карту. Получить: i.dengi.example/d1", Want.HIDDEN, MsgClass.AD),
+        // Деньги, которых ждут: показывать.
+        Row(Who.ALPHA, "Возврат одобрен. Деньги поступят на карту за 3 дня: shop.example/r", Want.SHOWN),
+        Row(Who.ALPHA, "Одобрено. Возврат 1500 р придёт на карту, статус: shop.example/r", Want.SHOWN),
+        Row(Who.ALPHA, "Выплата по страховому случаю одобрена. Укажите реквизиты: strah.example/lk", Want.SHOWN),
+        Row(Who.ALPHA, "Вам одобрили пособие. Укажите реквизиты карты в кабинете: posobie.example", Want.SHOWN),
+        Row(Who.ALPHA, "Покупатель оплатил товар. Деньги ждут получения: market.example/s", Want.SHOWN),
+        Row(Who.ALPHA, "Перевод 5000 р на карту *0000 выполнен. Чек: pay.example/c", Want.SHOWN, MsgClass.OPERATION),
+        Row(Who.BANK, "Перевод 5000 р ожидает подтверждения. Получить: bank.example/p", Want.SHOWN),
+        Row(Who.CONTACT, "Готовы перевести 5000 р, скинь карту. Чек тут: pay.example/c", Want.SHOWN),
+        Row(Who.UNKNOWN, "Мы готовы перевести 5000 р за шкаф, вот объявление: board.example/1", Want.SHOWN),
+        // «Займёт» — не займ.
+        Row(Who.ALPHA, "Получите посылку в пункте выдачи, это займёт 5 минут: post.example/3", Want.SHOWN),
+        Row(Who.ALPHA, "Оформите пропуск заранее, это займёт пару минут: office.example/p", Want.SHOWN),
+        Row(Who.UNKNOWN, "Заявка одобрена, оформление займёт 5 минут: office.example/z", Want.SHOWN),
+        // Уже взятый займ: показывать.
+        Row(Who.ALPHA, "Платёж по займу 5000 р до 25.01. Оплатить: zaim.example/pay", Want.SHOWN),
+        Row(Who.ALPHA, "Займ погашен. Справка в кабинете: zaim.example/lk", Want.SHOWN),
+        Row(Who.ALPHA, "Займ 5000 р выдан, деньги зачислены на карту *0000. Договор: zaim.example/d", Want.SHOWN),
+        // Статус заказа: показывать, даже со скидкой в утешение.
+        Row(Who.ALPHA, "Селлер не принял заказ. Но мы дарим вам скидку 20%, промо 000abc00", Want.SHOWN, MsgClass.SERVICE),
+        Row(Who.ALPHA, "Новый заказ! Подробнее: shop.example/o/1", Want.SHOWN),
+        Row(Who.ALPHA, "У вас новый заказ №15! Подтвердите до 18:00, подробнее в приложении", Want.SHOWN),
+        Row(Who.ALPHA, "Заказ отменён магазином. Дарим 500 бонусов на следующую покупку!", Want.SHOWN),
+        Row(Who.ALPHA, "Заказ задерживается до 18:30. Дарим скидку 10%", Want.SHOWN),
+        Row(Who.ALPHA, "Доставка задерживается. Сообщим, когда заказ будет у курьера", Want.SHOWN),
+        // Реклама со словом «заказ»: прятать.
+        Row(Who.ALPHA, "Скидка 20% на новый заказ! Успейте до воскресенья", Want.HIDDEN, MsgClass.AD),
+        Row(Who.ALPHA, "Оформите заказ сегодня и получите подарок!", Want.HIDDEN, MsgClass.AD),
+        Row(Who.ALPHA, "Заказ готовых букетов со скидкой 20%, выбирайте!", Want.HIDDEN, MsgClass.AD),
+        Row(Who.ALPHA, "Цветы ждут! −1000₽ по коду ЛЕТО до 14.06 shop.example/jun", Want.HIDDEN, MsgClass.AD),
+        Row(Who.ALPHA, "Заказ принят! Скидка 30% на всё до конца недели. Реклама", Want.HIDDEN, MsgClass.AD),
 
         // --- Банк: безопасность и операции не прячутся никогда ---
         Row(Who.BANK, "Ваша карта заблокирована. Узнайте подробнее в приложении", Want.SHOWN, MsgClass.SECURITY),
