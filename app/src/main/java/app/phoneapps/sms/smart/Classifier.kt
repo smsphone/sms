@@ -116,6 +116,9 @@ object Classifier {
     /** Обслуживание уже взятого займа: платёж, срок, погашение, выдача. Это не реклама, даже со ссылкой. */
     private val loanService = rx("${NL}(погаш|погас|просроч|задолж|долг|выдан|перечислен|зачислен|списан|оплат|платеж|возврат|верните|внесите)")
 
+    /** Имена, от которых приходят только рассылки с опросами: реклама по одному отправителю, что бы ни было в тексте (ключ — Senders.key). */
+    private val adSenders = setOf("opros", "опрос")
+
     // --- Заказы ---
     /**
      * Что случилось с заказом: «не принял заказ», «заказ задерживается», «доставка задерживается». Такое сообщение
@@ -221,6 +224,8 @@ object Classifier {
         val loanSpam = !trusted && !stranger && sender.contactName == null && linkRx.containsMatchIn(t) &&
             (loanReady.containsMatchIn(t) || loanPush.containsMatchIn(t) ||
                 (sender.org == null && moneyLure.containsMatchIn(t) && !dueMoney.containsMatchIn(t))) && !loanService.containsMatchIn(t)
+        // Отправитель рассылает только опросы: текст не важен. Код и предупреждение об угрозе всё равно показываем.
+        val adSender = !trusted && sender.kind == Senders.Kind.ALPHA && Senders.key(sender.address) in adSenders && !Alerts.isThreat(t)
         // Статус заказа важнее приписанной скидки. Незнакомому номеру поблажки нет: у него свой порог (phoneOffer).
         val order = !stranger && sender.lookalikeOf == null && !loanSpam && orderStatus.containsMatchIn(t) && !adMark.containsMatchIn(t)
         val opEvidence = isOp && (opSecondary.containsMatchIn(t) || cardMask.containsMatchIn(t))
@@ -229,6 +234,7 @@ object Classifier {
             trusted && opEvidence -> MsgClass.OPERATION
             trusted && isSec && !strong -> MsgClass.SECURITY
             loanSpam -> { reasons += "займ"; reasons += "ссылка"; MsgClass.AD }
+            adSender -> { reasons.add(0, "отправитель опросов"); MsgClass.AD }
             // Незнакомый номер со ссылкой — не «Операция»: «оплатите доставку 150 р: …» — приманка, а не списание.
             isOp && !(stranger && strangerLink) && !(strong && ad >= 4) && !(ad >= 4 && !primary) -> MsgClass.OPERATION
             isSec && ad < 2 -> MsgClass.SECURITY

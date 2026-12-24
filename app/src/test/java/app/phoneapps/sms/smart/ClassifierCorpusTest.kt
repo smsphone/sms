@@ -1,6 +1,8 @@
 package app.phoneapps.sms.smart
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -180,6 +182,22 @@ class ClassifierCorpusTest {
         Row(Who.BANK, "Защитите карту от блокировки: подключите услугу со скидкой! Реклама", Want.HIDDEN, MsgClass.AD),
         Row(Who.BANK, "Покупки в рассрочку без % — оформите прямо сейчас", Want.HIDDEN, MsgClass.AD),
     )
+
+    /** Opros рассылает только опросы: реклама по имени, даже если в тексте нет рекламных слов. Код и доверие сильнее. */
+    @Test fun surveySenderIsAd() {
+        fun s(name: String) = alpha.copy(address = name)
+        val plain = "Оцените обслуживание от 1 до 5: survey.example/a"
+        assertFalse(Classifier.classify(plain, alpha).hidden)
+        for (name in listOf("Opros", "OPROS", " opros ", "Опрос")) {
+            val v = Classifier.classify(plain, s(name))
+            assertEquals(name, MsgClass.AD, v.cls)
+            assertTrue(name, v.hidden)
+        }
+        assertTrue(Classifier.classify("Ваш заказ доставлен? Ответьте на 3 вопроса", s("Opros")).hidden)
+        assertFalse(Classifier.classify("Код для входа 000000", s("Opros")).hidden)
+        assertFalse(Classifier.classify(plain, s("Opros").copy(userTrusted = true)).hidden)
+        assertFalse(Classifier.classify(plain, s("OprosService")).hidden)
+    }
 
     @Test fun corpus() {
         val failed = ArrayList<String>()

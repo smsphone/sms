@@ -19,8 +19,8 @@ android {
         applicationId = "app.phoneapps.sms"
         minSdk = 29
         targetSdk = 35
-        versionCode = 31
-        versionName = "0.8.3"
+        versionCode = 32
+        versionName = "0.8.4"
         // Откуда «Сообщения» берут свои обновления: GitHub-репозиторий «владелец/имя» (gradle.properties: updateRepo=...).
         buildConfigField("String", "UPDATE_REPO", "\"" + (project.findProperty("updateRepo")?.toString() ?: "") + "\"")
     }
